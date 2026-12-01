@@ -49,6 +49,23 @@
       </p>
     </section>
 
+    <section class="why-callout" aria-label="Why this lab exists and what it is useful for">
+      <div class="why-callout-grid">
+        <div class="why-callout-item">
+          <span class="why-label">Why this exists</span>
+          <p>When multi-step scripts or automated tools touch camera, microphone, geolocation, or restricted iframes, developers rarely get a clear audit log showing why an API succeeded or was blocked by browser policy.</p>
+        </div>
+        <div class="why-callout-item">
+          <span class="why-label">What it is good for</span>
+          <p>Inspecting live Permissions API states, exercising HTTP <code>Permissions-Policy</code> iframe restrictions, and exporting structured Origin Private File System (OPFS) JSONL replay traces.</p>
+        </div>
+        <div class="why-callout-item">
+          <span class="why-label">What to try first</span>
+          <p>Click <strong>Scan Permissions Matrix</strong> to read current browser permissions, click <strong>Replay Tool Script in Iframe</strong> to run the <code>/probe/restricted-policy</code> restricted-iframe replay check, and click <strong>Persist &amp; Diff OPFS JSONL</strong> or <strong>Export .jsonl</strong> to inspect and save the trace log.</p>
+        </div>
+      </div>
+    </section>
+
     <section aria-labelledby="concepts-heading" class="section-block">
       <h2 id="concepts-heading" class="visually-hidden">Architecture overview</h2>
       <div class="concept-grid">
