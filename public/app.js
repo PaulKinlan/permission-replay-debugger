@@ -1,0 +1,968 @@
+import {
+  PERMISSION_PROBES,
+  createJournalEntry,
+  correlateViolationsToStep,
+  serializeJsonl,
+  parseJsonl,
+  summarizePolicyPosture,
+} from "/lib/perm-journal.js";
+
+const OPFS_FILENAME = "perm-journal.jsonl";
+const SCRIPTED_REPLAY_STEPS = [
+  { step: "step-01", toolName: "media.capture_video_frame", capability: "camera" },
+  { step: "step-02", toolName: "media.capture_audio_snippet", capability: "microphone" },
+  { step: "step-03", toolName: "context.read_geolocation", capability: "geolocation" },
+  { step: "step-04", toolName: "hardware.enumerate_usb_device", capability: "usb" },
+];
+
+const state = {
+  permissionStates: PERMISSION_PROBES.map((probe) => ({
+    name: probe.name,
+    state: "unscanned",
+    detail: "Not queried yet.",
+  })),
+  iframeAllows: new Map(),
+  frameReady: false,
+  reportingObserverSupported: null,
+  rawEntries: [],
+  reportEvents: [],
+  correlationResult: correlateViolationsToStep([], []),
+  opfsAvailable: false,
+  opfsMode: "checking",
+  persistedJsonl: "",
+  wireHeadersText: "Fetching live headers...",
+  stepCounter: 0,
+  pendingRequests: new Map(),
+};
+
+const els = {
+  statusOutput: document.getElementById("status-output"),
+  kpiPosture: document.getElementById("kpi-posture"),
+  kpiEntries: document.getElementById("kpi-entries"),
+  kpiEnforced: document.getElementById("kpi-enforced"),
+  kpiViolations: document.getElementById("kpi-violations"),
+  kpiOpfs: document.getElementById("kpi-opfs"),
+  matrixTbody: document.getElementById("matrix-tbody"),
+  correlationTbody: document.getElementById("correlation-tbody"),
+  correlationCountBadge: document.getElementById("correlation-count-badge"),
+  frameReadyBadge: document.getElementById("frame-ready-badge"),
+  probeFrame: /** @type {HTMLIFrameElement | null} */ (document.getElementById("probe-frame")),
+  journalLineCount: document.getElementById("journal-line-count"),
+  jsonlCode: document.getElementById("jsonl-code"),
+  diffCode: document.getElementById("diff-code"),
+  headersCode: document.getElementById("headers-code"),
+  wireHeaderStatus: document.getElementById("wire-header-status"),
+  reportsCode: document.getElementById("reports-code"),
+  postureCode: document.getElementById("posture-code"),
+  postureJsonMeta: document.getElementById("posture-json-meta"),
+  btnScanPermissions: document.getElementById("btn-scan-permissions"),
+  btnRunReplay: document.getElementById("btn-run-replay"),
+  btnPersistOpfs: document.getElementById("btn-persist-opfs"),
+  btnReadOpfs: document.getElementById("btn-read-opfs"),
+  btnExportJsonl: document.getElementById("btn-export-jsonl"),
+  btnCopyJsonl: document.getElementById("btn-copy-jsonl"),
+  btnClearJournal: document.getElementById("btn-clear-journal"),
+  btnReloadFrame: document.getElementById("btn-reload-frame"),
+};
+
+function setStatus(message) {
+  if (els.statusOutput) {
+    els.statusOutput.textContent = message;
+  }
+}
+
+function makeBadge(text, variant) {
+  const span = document.createElement("span");
+  span.className = `badge badge-${variant}`;
+  span.textContent = text;
+  return span;
+}
+
+function stateBadgeVariant(value) {
+  if (value === "granted" || value === "allowed") return "ok";
+  if (value === "denied" || value === "policy-blocked" || value === "policy-enforced") {
+    return "danger";
+  }
+  if (value === "prompt" || value === "prompt-required") return "warn";
+  return "muted";
+}
+
+function nextStepId(prefix = "step") {
+  state.stepCounter += 1;
+  return `${prefix}-${String(state.stepCounter).padStart(2, "0")}`;
+}
+
+function recomputeAndRender() {
+  state.correlationResult = correlateViolationsToStep(
+    state.rawEntries,
+    state.reportEvents,
+  );
+  const posture = summarizePolicyPosture(
+    state.permissionStates,
+    state.correlationResult.entries,
+  );
+
+  renderKpis(posture);
+  renderMatrix(posture);
+  renderCorrelations();
+  renderJournalAndDiff();
+  renderWireInspector(posture);
+}
+
+function renderKpis(posture) {
+  if (els.kpiPosture) {
+    els.kpiPosture.textContent = posture.postureLabel;
+  }
+  if (els.kpiEntries) {
+    els.kpiEntries.textContent = String(posture.journalStats.totalEntries);
+  }
+  if (els.kpiEnforced) {
+    els.kpiEnforced.textContent = String(posture.journalStats.blockedSteps);
+  }
+  if (els.kpiViolations) {
+    els.kpiViolations.textContent = String(posture.journalStats.correlatedViolations);
+  }
+  if (els.kpiOpfs) {
+    els.kpiOpfs.textContent = state.opfsMode;
+  }
+}
+
+function renderMatrix(posture) {
+  if (!els.matrixTbody) return;
+  const fragment = document.createDocumentFragment();
+  const stateLookup = new Map(state.permissionStates.map((item) => [item.name, item]));
+
+  for (const cap of posture.capabilities) {
+    const probeMeta = PERMISSION_PROBES.find((p) => p.name === cap.name);
+    const queryItem = stateLookup.get(cap.name);
+    const tr = document.createElement("tr");
+
+    // 1. Capability
+    const tdName = document.createElement("td");
+    const nameCode = document.createElement("code");
+    nameCode.textContent = cap.name;
+    tdName.appendChild(nameCode);
+    if (queryItem?.detail && queryItem.state !== "unscanned") {
+      const sub = document.createElement("div");
+      sub.className = "probe-detail-note";
+      sub.textContent = queryItem.detail;
+      tdName.appendChild(sub);
+    }
+
+    // 2. Policy Directive
+    const tdDirective = document.createElement("td");
+    const directive = probeMeta?.policyDirective ?? (cap.name === "usb" ? "usb" : null);
+    if (directive) {
+      const dirCode = document.createElement("code");
+      dirCode.textContent = directive;
+      tdDirective.appendChild(dirCode);
+    } else {
+      const noneSpan = document.createElement("span");
+      noneSpan.className = "badge badge-muted";
+      noneSpan.textContent = "n/a (origin state)";
+      tdDirective.appendChild(noneSpan);
+    }
+
+    // 3. Browser Query State
+    const tdQuery = document.createElement("td");
+    tdQuery.appendChild(
+      makeBadge(cap.browserState, stateBadgeVariant(cap.browserState)),
+    );
+
+    // 4. Iframe Policy
+    const tdIframe = document.createElement("td");
+    const policyKey = directive ?? cap.name;
+    if (state.iframeAllows.has(policyKey)) {
+      const allowed = state.iframeAllows.get(policyKey);
+      if (allowed === false) {
+        tdIframe.appendChild(makeBadge("blocked ()", "danger"));
+      } else if (allowed === true) {
+        tdIframe.appendChild(makeBadge("allowed", "ok"));
+      } else {
+        tdIframe.appendChild(makeBadge("api unavailable", "muted"));
+      }
+    } else {
+      tdIframe.appendChild(makeBadge("not mapped", "muted"));
+    }
+
+    // 5. Replay Attempts
+    const tdAttempts = document.createElement("td");
+    tdAttempts.textContent = String(cap.journalAttempts);
+
+    // 6. Violations
+    const tdViolations = document.createElement("td");
+    if (cap.violationCount > 0) {
+      tdViolations.appendChild(makeBadge(`${cap.violationCount} report`, "danger"));
+    } else {
+      tdViolations.textContent = "0";
+    }
+
+    // 7. Effective Posture
+    const tdEffective = document.createElement("td");
+    tdEffective.appendChild(
+      makeBadge(cap.effectivePosture, stateBadgeVariant(cap.effectivePosture)),
+    );
+
+    tr.append(
+      tdName,
+      tdDirective,
+      tdQuery,
+      tdIframe,
+      tdAttempts,
+      tdViolations,
+      tdEffective,
+    );
+    fragment.appendChild(tr);
+  }
+
+  els.matrixTbody.replaceChildren(fragment);
+}
+
+function renderCorrelations() {
+  if (!els.correlationTbody || !els.correlationCountBadge) return;
+  const { correlations, unmatchedViolations } = state.correlationResult;
+  const totalLinks = correlations.length;
+  els.correlationCountBadge.textContent = `${totalLinks} link${totalLinks === 1 ? "" : "s"}`;
+  els.correlationCountBadge.className = `badge ${totalLinks > 0 ? "badge-accent" : "badge-muted"}`;
+
+  if (correlations.length === 0 && unmatchedViolations.length === 0) {
+    const tr = document.createElement("tr");
+    const td = document.createElement("td");
+    td.colSpan = 6;
+    td.className = "empty-cell";
+    td.textContent =
+      "No ReportingObserver violations correlated yet. Run Step 2 to execute probes inside /probe/restricted-policy.";
+    tr.appendChild(td);
+    els.correlationTbody.replaceChildren(tr);
+    return;
+  }
+
+  const fragment = document.createDocumentFragment();
+  for (const link of correlations) {
+    const tr = document.createElement("tr");
+
+    const tdStep = document.createElement("td");
+    const stepCode = document.createElement("code");
+    stepCode.textContent = String(link.step);
+    tdStep.appendChild(stepCode);
+
+    const tdTool = document.createElement("td");
+    const toolCode = document.createElement("code");
+    toolCode.textContent = link.toolName;
+    tdTool.appendChild(toolCode);
+
+    const tdFeature = document.createElement("td");
+    const featCode = document.createElement("code");
+    featCode.textContent = link.featureId;
+    tdFeature.appendChild(featCode);
+
+    const tdOrigin = document.createElement("td");
+    const framePath = (() => {
+      try {
+        return link.frameUrl ? new URL(link.frameUrl).pathname : link.origin;
+      } catch {
+        return link.origin;
+      }
+    })();
+    tdOrigin.textContent = framePath;
+
+    const tdDelta = document.createElement("td");
+    tdDelta.textContent = `${link.deltaMs} ms`;
+
+    const tdDisp = document.createElement("td");
+    tdDisp.appendChild(makeBadge(link.disposition, "danger"));
+
+    tr.append(tdStep, tdTool, tdFeature, tdOrigin, tdDelta, tdDisp);
+    fragment.appendChild(tr);
+  }
+
+  for (const unmatched of unmatchedViolations) {
+    const tr = document.createElement("tr");
+    const tdStep = document.createElement("td");
+    tdStep.appendChild(makeBadge("unmatched", "warn"));
+
+    const tdTool = document.createElement("td");
+    tdTool.textContent = "(external / manual)";
+
+    const tdFeature = document.createElement("td");
+    const featCode = document.createElement("code");
+    featCode.textContent = unmatched.featureId || "unknown";
+    tdFeature.appendChild(featCode);
+
+    const tdOrigin = document.createElement("td");
+    tdOrigin.textContent = unmatched.origin;
+
+    const tdDelta = document.createElement("td");
+    tdDelta.textContent = "-";
+
+    const tdDisp = document.createElement("td");
+    tdDisp.appendChild(makeBadge(unmatched.disposition, "warn"));
+
+    tr.append(tdStep, tdTool, tdFeature, tdOrigin, tdDelta, tdDisp);
+    fragment.appendChild(tr);
+  }
+
+  els.correlationTbody.replaceChildren(fragment);
+}
+
+/**
+ * Compute a simple line-by-line diff between persisted OPFS text and live memory JSONL.
+ * @param {string} diskText
+ * @param {string} liveText
+ */
+function computeLineDiff(diskText, liveText) {
+  const diskLines = diskText
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const liveLines = liveText
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+  if (diskLines.length === 0 && liveLines.length === 0) {
+    return [
+      {
+        kind: "muted",
+        prefix: "#",
+        text: " Both OPFS disk file and in-memory journal are empty.",
+      },
+    ];
+  }
+
+  const m = diskLines.length;
+  const n = liveLines.length;
+  const dp = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0));
+
+  for (let i = m - 1; i >= 0; i -= 1) {
+    for (let j = n - 1; j >= 0; j -= 1) {
+      if (diskLines[i] === liveLines[j]) {
+        dp[i][j] = dp[i + 1][j + 1] + 1;
+      } else {
+        dp[i][j] = Math.max(dp[i + 1][j], dp[i][j + 1]);
+      }
+    }
+  }
+
+  const diff = [];
+  let i = 0;
+  let j = 0;
+  while (i < m && j < n) {
+    if (diskLines[i] === liveLines[j]) {
+      diff.push({ kind: "eq", prefix: "=", text: ` ${liveLines[j]}` });
+      i += 1;
+      j += 1;
+    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+      diff.push({ kind: "del", prefix: "-", text: ` ${diskLines[i]}` });
+      i += 1;
+    } else {
+      diff.push({ kind: "add", prefix: "+", text: ` ${liveLines[j]}` });
+      j += 1;
+    }
+  }
+  while (i < m) {
+    diff.push({ kind: "del", prefix: "-", text: ` ${diskLines[i]}` });
+    i += 1;
+  }
+  while (j < n) {
+    diff.push({ kind: "add", prefix: "+", text: ` ${liveLines[j]}` });
+    j += 1;
+  }
+  return diff;
+}
+
+function renderJournalAndDiff() {
+  const entries = state.correlationResult.entries;
+  const jsonlText = serializeJsonl(entries);
+
+  if (els.journalLineCount) {
+    els.journalLineCount.textContent = `${entries.length} line${entries.length === 1 ? "" : "s"} (${state.opfsMode})`;
+  }
+
+  if (els.jsonlCode) {
+    if (entries.length === 0) {
+      els.jsonlCode.textContent =
+        "# Empty journal. Scan permissions or replay tool script to emit JSONL records.";
+    } else {
+      const fragment = document.createDocumentFragment();
+      const lines = jsonlText.trimEnd().split("\n");
+      lines.forEach((line, idx) => {
+        const row = document.createElement("span");
+        row.className = "tok-line";
+
+        const num = document.createElement("span");
+        num.className = "tok-muted";
+        num.textContent = `${String(idx + 1).padStart(2, "0")}  `;
+
+        const body = document.createElement("span");
+        body.className = "tok-eq";
+        body.textContent = line;
+
+        row.append(num, body);
+        fragment.appendChild(row);
+      });
+      els.jsonlCode.replaceChildren(fragment);
+    }
+  }
+
+  if (els.diffCode) {
+    const diffRows = computeLineDiff(state.persistedJsonl, jsonlText);
+    const fragment = document.createDocumentFragment();
+    for (const row of diffRows) {
+      const span = document.createElement("span");
+      span.className = `tok-line tok-${row.kind}`;
+      span.textContent = `${row.prefix}${row.text}`;
+      fragment.appendChild(span);
+    }
+    els.diffCode.replaceChildren(fragment);
+  }
+}
+
+function renderWireInspector(posture) {
+  if (els.headersCode) {
+    els.headersCode.textContent = state.wireHeadersText;
+  }
+  if (els.reportsCode) {
+    els.reportsCode.textContent = JSON.stringify(state.reportEvents, null, 2);
+  }
+  if (els.postureCode) {
+    els.postureCode.textContent = JSON.stringify(
+      {
+        posture,
+        correlationSummary: state.correlationResult.summary,
+        correlations: state.correlationResult.correlations,
+      },
+      null,
+      2,
+    );
+  }
+  if (els.postureJsonMeta) {
+    els.postureJsonMeta.textContent = `${posture.postureLabel} · ${state.correlationResult.summary.matchedCount} matched`;
+  }
+}
+
+async function inspectLiveWireHeaders() {
+  try {
+    const [rootRes, probeRes] = await Promise.all([
+      fetch("/", { method: "HEAD", cache: "no-store" }),
+      fetch("/probe/restricted-policy", { method: "HEAD", cache: "no-store" }),
+    ]);
+
+    const formatHeaders = (label, res) => {
+      const keys = [
+        "content-type",
+        "permissions-policy",
+        "reporting-endpoints",
+        "content-security-policy",
+        "x-content-type-options",
+        "referrer-policy",
+      ];
+      const lines = [`# ${label} -> HTTP ${res.status}`];
+      for (const k of keys) {
+        const val = res.headers.get(k);
+        if (val) {
+          lines.push(`${k}: ${val}`);
+        }
+      }
+      return lines.join("\n");
+    };
+
+    state.wireHeadersText = `${formatHeaders("GET /", rootRes)}\n\n${formatHeaders(
+      "GET /probe/restricted-policy",
+      probeRes,
+    )}`;
+
+    if (els.wireHeaderStatus) {
+      els.wireHeaderStatus.textContent = `HTTP ${rootRes.status} / ${probeRes.status}`;
+    }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    state.wireHeadersText = `# Header fetch error: ${message}`;
+    if (els.wireHeaderStatus) {
+      els.wireHeaderStatus.textContent = "fetch failed";
+    }
+  }
+  renderWireInspector(
+    summarizePolicyPosture(state.permissionStates, state.correlationResult.entries),
+  );
+}
+
+async function scanLivePermissions() {
+  if (!navigator.permissions || typeof navigator.permissions.query !== "function") {
+    state.permissionStates = PERMISSION_PROBES.map((probe) => ({
+      name: probe.name,
+      state: "unsupported",
+      detail: "navigator.permissions.query() is unavailable in this browser.",
+    }));
+    setStatus("navigator.permissions.query() unavailable; marked all probes unsupported.");
+    recomputeAndRender();
+    return;
+  }
+
+  setStatus("Scanning navigator.permissions.query() matrix...");
+  const results = [];
+  const baseTs = Date.now();
+
+  for (let i = 0; i < PERMISSION_PROBES.length; i += 1) {
+    const probe = PERMISSION_PROBES[i];
+    try {
+      const permStatus = await navigator.permissions.query({
+        name: /** @type {PermissionName} */ (probe.name),
+      });
+      const detail = `navigator.permissions.query({ name: "${probe.name}" }) -> "${permStatus.state}"`;
+      results.push({ name: probe.name, state: permStatus.state, detail });
+
+      state.rawEntries.push(
+        createJournalEntry({
+          step: nextStepId("scan"),
+          toolName: "permissions.query",
+          origin: window.location.origin,
+          permissionName: probe.name,
+          state: permStatus.state,
+          source: "permissions-api",
+          detail,
+          ts: baseTs + i,
+          frameUrl: window.location.href,
+        }),
+      );
+
+      permStatus.onchange = () => {
+        const updated = state.permissionStates.find((item) => item.name === probe.name);
+        if (updated) {
+          updated.state = permStatus.state;
+          updated.detail = `PermissionStatus change event -> "${permStatus.state}"`;
+        }
+        state.rawEntries.push(
+          createJournalEntry({
+            step: nextStepId("perm-change"),
+            toolName: "permissions.onchange",
+            origin: window.location.origin,
+            permissionName: probe.name,
+            state: permStatus.state,
+            source: "permissions-api",
+            detail: `Live permission change observed: ${permStatus.state}`,
+            ts: Date.now(),
+            frameUrl: window.location.href,
+          }),
+        );
+        recomputeAndRender();
+      };
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      results.push({
+        name: probe.name,
+        state: "unsupported",
+        detail: msg,
+      });
+      state.rawEntries.push(
+        createJournalEntry({
+          step: nextStepId("scan"),
+          toolName: "permissions.query",
+          origin: window.location.origin,
+          permissionName: probe.name,
+          state: "unsupported",
+          source: "permissions-api",
+          detail: msg,
+          ts: baseTs + i,
+          frameUrl: window.location.href,
+        }),
+      );
+    }
+  }
+
+  state.permissionStates = results;
+  setStatus(`Scanned ${results.length} browser permissions without triggering user prompts.`);
+  recomputeAndRender();
+}
+
+function sendAttemptToFrame({ step, toolName, capability }) {
+  const frameWindow = els.probeFrame?.contentWindow;
+  if (!frameWindow) {
+    return Promise.reject(new Error("Probe iframe window is not mounted."));
+  }
+
+  const requestId = `req-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
+  const correlationId = `${step}:${capability}:${requestId}`;
+
+  return new Promise((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      state.pendingRequests.delete(requestId);
+      reject(new Error(`Timed out waiting for ${capability} probe inside /probe/restricted-policy.`));
+    }, 4500);
+
+    state.pendingRequests.set(requestId, { resolve, reject, timer });
+
+    frameWindow.postMessage(
+      {
+        kind: "probe:run-attempt",
+        requestId,
+        step,
+        toolName,
+        capability,
+        correlationId,
+      },
+      window.location.origin,
+    );
+  });
+}
+
+async function ensureFrameReady() {
+  if (state.frameReady) {
+    return;
+  }
+  const frameWindow = els.probeFrame?.contentWindow;
+  if (frameWindow) {
+    frameWindow.postMessage({ kind: "probe:ping" }, window.location.origin);
+  }
+  await new Promise((resolve) => setTimeout(resolve, 250));
+}
+
+async function runScriptedToolReplay() {
+  if (els.btnRunReplay) {
+    els.btnRunReplay.setAttribute("disabled", "");
+  }
+  try {
+    await ensureFrameReady();
+    setStatus("Executing 4-step tool script inside /probe/restricted-policy...");
+
+    for (const def of SCRIPTED_REPLAY_STEPS) {
+      const stepId = nextStepId("tool");
+      try {
+        await sendAttemptToFrame({
+          step: stepId,
+          toolName: def.toolName,
+          capability: def.capability,
+        });
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        state.rawEntries.push(
+          createJournalEntry({
+            step: stepId,
+            toolName: def.toolName,
+            origin: window.location.origin,
+            permissionName: def.capability,
+            state: "error",
+            source: "permissions-policy-iframe",
+            detail: msg,
+            ts: Date.now(),
+            frameUrl: `${window.location.origin}/probe/restricted-policy`,
+          }),
+        );
+        recomputeAndRender();
+      }
+    }
+
+    setStatus(
+      `Replay complete: ${SCRIPTED_REPLAY_STEPS.length} steps recorded, ${state.correlationResult.summary.matchedCount} ReportingObserver violations correlated.`,
+    );
+  } finally {
+    if (els.btnRunReplay) {
+      els.btnRunReplay.removeAttribute("disabled");
+    }
+  }
+}
+
+async function runSingleProbe(capability, toolName) {
+  await ensureFrameReady();
+  const stepId = nextStepId("tool");
+  setStatus(`Running single probe ${capability} (${stepId}) inside /probe/restricted-policy...`);
+  try {
+    await sendAttemptToFrame({ step: stepId, toolName, capability });
+    setStatus(`Completed probe ${capability} (${stepId}).`);
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    setStatus(`Probe ${capability} error: ${msg}`);
+  }
+}
+
+async function initOpfsStore() {
+  if (!navigator.storage || typeof navigator.storage.getDirectory !== "function") {
+    state.opfsAvailable = false;
+    state.opfsMode = "memory-fallback";
+    recomputeAndRender();
+    return;
+  }
+
+  try {
+    const root = await navigator.storage.getDirectory();
+    state.opfsAvailable = true;
+    state.opfsMode = "OPFS active";
+    try {
+      const handle = await root.getFileHandle(OPFS_FILENAME, { create: false });
+      const file = await handle.getFile();
+      state.persistedJsonl = await file.text();
+    } catch {
+      // File does not exist yet in OPFS; keep persistedJsonl empty.
+      state.persistedJsonl = "";
+    }
+  } catch {
+    state.opfsAvailable = false;
+    state.opfsMode = "memory-fallback";
+  }
+
+  recomputeAndRender();
+}
+
+async function persistJournalToOpfs() {
+  const jsonl = serializeJsonl(state.correlationResult.entries);
+  if (state.opfsAvailable && navigator.storage?.getDirectory) {
+    try {
+      const root = await navigator.storage.getDirectory();
+      const handle = await root.getFileHandle(OPFS_FILENAME, { create: true });
+      const writable = await handle.createWritable();
+      await writable.write(jsonl);
+      await writable.close();
+
+      const savedFile = await handle.getFile();
+      state.persistedJsonl = await savedFile.text();
+      const verified = parseJsonl(state.persistedJsonl);
+      setStatus(
+        `Persisted ${verified.length} JSONL record(s) to OPFS (${OPFS_FILENAME}, ${savedFile.size} bytes).`,
+      );
+      recomputeAndRender();
+      return;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      state.opfsAvailable = false;
+      state.opfsMode = "memory-fallback";
+      state.persistedJsonl = jsonl;
+      setStatus(`OPFS write failed (${msg}); stored ${state.correlationResult.entries.length} lines in memory fallback.`);
+      recomputeAndRender();
+      return;
+    }
+  }
+
+  state.persistedJsonl = jsonl;
+  setStatus(
+    `OPFS unavailable in this context; stored ${state.correlationResult.entries.length} lines in memory fallback.`,
+  );
+  recomputeAndRender();
+}
+
+async function loadAndRoundTripOpfs() {
+  let rawText = state.persistedJsonl;
+  if (state.opfsAvailable && navigator.storage?.getDirectory) {
+    try {
+      const root = await navigator.storage.getDirectory();
+      const handle = await root.getFileHandle(OPFS_FILENAME, { create: false });
+      const file = await handle.getFile();
+      rawText = await file.text();
+      state.persistedJsonl = rawText;
+    } catch {
+      setStatus(`No ${OPFS_FILENAME} file found in OPFS yet. Persist first using Step 3.`);
+      recomputeAndRender();
+      return;
+    }
+  }
+
+  if (!rawText.trim()) {
+    setStatus("Persisted OPFS journal is empty.");
+    recomputeAndRender();
+    return;
+  }
+
+  try {
+    const parsedEntries = parseJsonl(rawText);
+    state.rawEntries = parsedEntries.map((entry) =>
+      createJournalEntry({
+        id: entry.id,
+        step: entry.step,
+        toolName: entry.toolName,
+        origin: entry.origin,
+        permissionName: entry.permissionName,
+        state: entry.state,
+        source: entry.source,
+        detail: entry.detail,
+        ts: entry.ts,
+        frameUrl: entry.frameUrl,
+        correlationId: entry.correlationId,
+      }),
+    );
+
+    const extractedReports = [];
+    for (const entry of parsedEntries) {
+      const entryAny = /** @type {{ violations?: Array<Record<string, any>> }} */ (entry);
+      if (Array.isArray(entryAny.violations)) {
+        for (const v of entryAny.violations) {
+          extractedReports.push({
+            type: v.reportType ?? "permissions-policy-violation",
+            url: v.frameUrl ?? entry.frameUrl ?? entry.origin,
+            ts: v.reportTs ?? entry.ts,
+            correlationId: entry.correlationId ?? null,
+            step: entry.step,
+            body: {
+              featureId: v.featureId,
+              disposition: v.disposition,
+              message: v.message,
+              sourceFile: v.sourceFile,
+              lineNumber: v.lineNumber,
+              columnNumber: v.columnNumber,
+            },
+          });
+        }
+      }
+    }
+    state.reportEvents = extractedReports;
+
+    setStatus(
+      `Loaded and round-trip parsed ${parsedEntries.length} entry line(s) from ${OPFS_FILENAME}.`,
+    );
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    setStatus(`JSONL parse error: ${msg}`);
+  }
+  recomputeAndRender();
+}
+
+function exportJsonlDownload() {
+  const jsonl = serializeJsonl(state.correlationResult.entries);
+  if (!jsonl) {
+    setStatus("Nothing to export: journal is currently empty.");
+    return;
+  }
+  const blob = new Blob([jsonl], { type: "application/x-ndjson;charset=utf-8" });
+  const blobUrl = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = blobUrl;
+  anchor.download = OPFS_FILENAME;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(blobUrl);
+  setStatus(`Exported ${state.correlationResult.entries.length} JSONL line(s) as ${OPFS_FILENAME}.`);
+}
+
+async function copyJsonlToClipboard() {
+  const jsonl = serializeJsonl(state.correlationResult.entries);
+  if (!jsonl) {
+    setStatus("Nothing to copy: journal is empty.");
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(jsonl);
+    setStatus(`Copied ${state.correlationResult.entries.length} JSONL line(s) to clipboard.`);
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    setStatus(`Clipboard write blocked (${msg}). Use Export .jsonl instead.`);
+  }
+}
+
+function clearInMemoryJournal() {
+  state.rawEntries = [];
+  state.reportEvents = [];
+  state.stepCounter = 0;
+  setStatus("Cleared in-memory journal. Diff shows delta against persisted OPFS file.");
+  recomputeAndRender();
+}
+
+window.addEventListener("message", (event) => {
+  if (event.origin !== window.location.origin) {
+    return;
+  }
+  const data = event.data;
+  if (!data || typeof data !== "object") {
+    return;
+  }
+
+  if (data.kind === "probe:ready") {
+    state.frameReady = true;
+    state.reportingObserverSupported = Boolean(data.reportingObserverSupported);
+    if (Array.isArray(data.allowsMatrix)) {
+      for (const item of data.allowsMatrix) {
+        state.iframeAllows.set(item.directive, item.allowed);
+      }
+    }
+    if (els.frameReadyBadge) {
+      els.frameReadyBadge.className = "badge badge-ok";
+      els.frameReadyBadge.textContent = state.reportingObserverSupported
+        ? "ready · ReportingObserver active"
+        : "ready · ReportingObserver unavailable";
+    }
+    recomputeAndRender();
+    return;
+  }
+
+  if (data.kind === "probe:violation-report" && data.report) {
+    state.reportEvents.push(data.report);
+    recomputeAndRender();
+    return;
+  }
+
+  if (data.kind === "probe:attempt-result") {
+    const entry = createJournalEntry({
+      step: data.step ?? nextStepId("frame"),
+      toolName: data.toolName ?? `frame.${data.capability}`,
+      origin: data.frameOrigin ?? window.location.origin,
+      permissionName: data.capability ?? "unknown",
+      state: data.state ?? "error",
+      source: "permissions-policy-iframe",
+      detail: data.detail ?? "",
+      ts: data.ts ?? Date.now(),
+      frameUrl: data.frameUrl ?? `${window.location.origin}/probe/restricted-policy`,
+      correlationId: data.correlationId ?? null,
+    });
+    state.rawEntries.push(entry);
+
+    if (data.requestId && state.pendingRequests.has(data.requestId)) {
+      const pending = state.pendingRequests.get(data.requestId);
+      window.clearTimeout(pending.timer);
+      state.pendingRequests.delete(data.requestId);
+      pending.resolve(entry);
+    }
+
+    recomputeAndRender();
+  }
+});
+
+els.btnScanPermissions?.addEventListener("click", () => {
+  void scanLivePermissions();
+});
+
+els.btnRunReplay?.addEventListener("click", () => {
+  void runScriptedToolReplay();
+});
+
+els.btnPersistOpfs?.addEventListener("click", () => {
+  void persistJournalToOpfs();
+});
+
+els.btnReadOpfs?.addEventListener("click", () => {
+  void loadAndRoundTripOpfs();
+});
+
+els.btnExportJsonl?.addEventListener("click", () => {
+  exportJsonlDownload();
+});
+
+els.btnCopyJsonl?.addEventListener("click", () => {
+  void copyJsonlToClipboard();
+});
+
+els.btnClearJournal?.addEventListener("click", () => {
+  clearInMemoryJournal();
+});
+
+els.btnReloadFrame?.addEventListener("click", () => {
+  if (els.probeFrame) {
+    state.frameReady = false;
+    if (els.frameReadyBadge) {
+      els.frameReadyBadge.className = "badge badge-muted";
+      els.frameReadyBadge.textContent = "reloading...";
+    }
+    els.probeFrame.src = `/probe/restricted-policy?t=${Date.now()}`;
+  }
+});
+
+for (const button of document.querySelectorAll("button[data-single-probe]")) {
+  button.addEventListener("click", () => {
+    const capability = button.getAttribute("data-single-probe");
+    const toolName = button.getAttribute("data-tool") ?? `agent.${capability}`;
+    if (capability) {
+      void runSingleProbe(capability, toolName);
+    }
+  });
+}
+
+recomputeAndRender();
+void initOpfsStore();
+void inspectLiveWireHeaders();

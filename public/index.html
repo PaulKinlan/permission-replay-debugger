@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Permission Replay Debugger — Capability Audit &amp; Policy Trace Correlator</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Newsreader:opsz,wght@6..72,500;6..72,600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <a href="#main-content" class="skip-link visually-hidden">Skip to main content</a>
+
+  <header class="site-topbar">
+    <div class="container topbar-inner">
+      <nav aria-label="Breadcrumb and references" class="topbar-nav">
+        <ul class="breadcrumb-list">
+          <li>
+            <a href="https://aifoc.us/my-chrome-extensions-are-just-prompts/" rel="noopener noreferrer">aifoc.us: extensions as prompts</a>
+          </li>
+          <li aria-hidden="true" class="sep">/</li>
+          <li>
+            <a href="https://aifoc.us/agent-do-my-agent-loop/" rel="noopener noreferrer">agent loop</a>
+          </li>
+          <li aria-hidden="true" class="sep">/</li>
+          <li><span class="current-crumb">permission-replay-debugger</span></li>
+        </ul>
+      </nav>
+
+      <div class="topbar-links">
+        <a href="https://developer.mozilla.org/en-US/docs/Web/API/Permissions_API" rel="noopener noreferrer">Permissions API</a>
+        <a href="https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Permissions-Policy" rel="noopener noreferrer">Permissions-Policy</a>
+        <a href="https://developer.mozilla.org/en-US/docs/Web/API/ReportingObserver" rel="noopener noreferrer">ReportingObserver</a>
+        <a href="https://github.com/PaulKinlan/permission-replay-debugger" rel="noopener noreferrer" class="github-link">GitHub</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content" tabindex="-1" class="container page-main">
+    <section class="hero-block">
+      <p class="eyebrow">Browser Capability &amp; Policy Boundary Telemetry</p>
+      <h1>Permission Replay Debugger</h1>
+      <p class="lede">
+        Audits browser permission states without triggering user prompts, executes capability probes inside an HTTP
+        <code>Permissions-Policy</code> sandbox iframe, correlates <code>ReportingObserver</code> violation records to initiating tool steps,
+        and persists replayable JSONL traces in the Origin Private File System (OPFS).
+      </p>
+    </section>
+
+    <section aria-labelledby="concepts-heading" class="section-block">
+      <h2 id="concepts-heading" class="visually-hidden">Architecture overview</h2>
+      <div class="concept-grid">
+        <article class="concept-card">
+          <span class="card-index">1. The Problem</span>
+          <h3>Unattributed Capability Failures</h3>
+          <p>
+            Browser agents and embedded tool frames invoke media, geolocation, clipboard, or WebUSB APIs across document
+            boundaries. When an HTTP <code>Permissions-Policy</code> header or browser permission blocks a call, standard
+            exceptions do not link the violation report back to the tool step ID and frame origin that initiated it.
+          </p>
+        </article>
+        <article class="concept-card">
+          <span class="card-index">2. The Goal</span>
+          <h3>Deterministic Policy Replay &amp; Audit</h3>
+          <p>
+            Establish a verifiable capability trace before and during tool execution: read non-prompting
+            <code>navigator.permissions.query()</code> states, test real header-enforced isolation in
+            <code>/probe/restricted-policy</code>, and bind every enforcement event to a structured JSONL audit log.
+          </p>
+        </article>
+        <article class="concept-card">
+          <span class="card-index">3. How It Works</span>
+          <h3>Cross-Frame Trace Correlation</h3>
+          <p>
+            The probe iframe registers a <code>ReportingObserver</code>, serializes violation reports with
+            <code>.toJSON()</code> to prevent <code>DataCloneError</code>, and forwards payloads over
+            <code>postMessage</code>. <code>correlateViolationsToStep()</code> matches directive, origin, and
+            timestamp delta to each tool step before writing <code>perm-journal.jsonl</code> to OPFS.
+          </p>
+        </article>
+      </div>
+    </section>
+
+    <section aria-labelledby="diagram-heading" class="section-block">
+      <div class="section-head">
+        <h2 id="diagram-heading">Runtime Boundary &amp; Correlation Flow</h2>
+        <button type="button" class="btn btn-subtle btn-sm" popovertarget="header-spec-popover">Inspect Header Contract</button>
+      </div>
+
+      <div id="header-spec-popover" popover="auto" class="spec-popover">
+        <p class="popover-title">HTTP Boundary Headers Served by Worker</p>
+        <dl class="spec-dl">
+          <dt><code>GET /</code></dt>
+          <dd><code>Content-Security-Policy: ... frame-ancestors 'self' https://aifoc.us https://*.aifoc.us http://localhost:* http://127.0.0.1:*; frame-src 'self';</code></dd>
+          <dt><code>GET /probe/restricted-policy</code></dt>
+          <dd><code>Permissions-Policy: camera=(), microphone=(), geolocation=(), usb=(), payment=()</code></dd>
+          <dt><code>Reporting-Endpoints</code></dt>
+          <dd><code>perm-endpoint="&lt;origin&gt;/api/report-noop"</code></dd>
+          <dt><code>POST /api/report-noop</code></dt>
+          <dd>Accepts browser <code>application/reports+json</code> batches and responds <code>204 No Content</code>.</dd>
+        </dl>
+      </div>
+
+      <figure class="diagram-figure">
+        <svg class="arch-svg" viewBox="0 0 960 225" width="960" height="225" role="img" aria-labelledby="arch-title arch-desc">
+          <title id="arch-title">Permission Replay Debugger Runtime Architecture</title>
+          <desc id="arch-desc">Flow from Agent Tool Step to Permission Check and Permissions-Policy Frame, through ReportingObserver and Correlator, into the OPFS JSONL Replay Log, with side delivery to /api/report-noop.</desc>
+          <defs>
+            <marker id="arrow-accent" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#1d4ed8"></path>
+            </marker>
+            <marker id="arrow-muted" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#57534e"></path>
+            </marker>
+          </defs>
+
+          <rect x="1" y="1" width="958" height="223" rx="8" fill="#faf8f4" stroke="#e4dfd3"></rect>
+
+          <!-- Step 1 -->
+          <rect x="22" y="34" width="186" height="104" rx="6" fill="#ffffff" stroke="#cfc8b8" stroke-width="1.5"></rect>
+          <text x="36" y="56" font-family="JetBrains Mono, monospace" font-size="11" fill="#1d4ed8" font-weight="600">1. AGENT TOOL STEP</text>
+          <text x="36" y="78" font-family="Inter, sans-serif" font-size="13" fill="#161614" font-weight="600">Tool Script / Step ID</text>
+          <text x="36" y="98" font-family="JetBrains Mono, monospace" font-size="11" fill="#57534e">step-01..04 + toolName</text>
+          <text x="36" y="116" font-family="JetBrains Mono, monospace" font-size="11" fill="#57534e">origin + ts (ISO-8601)</text>
+
+          <line x1="208" y1="86" x2="244" y2="86" stroke="#1d4ed8" stroke-width="1.75" marker-end="url(#arrow-accent)"></line>
+
+          <!-- Step 2 -->
+          <rect x="248" y="24" width="228" height="124" rx="6" fill="#ffffff" stroke="#991b1b" stroke-width="1.5" stroke-dasharray="5 3"></rect>
+          <text x="262" y="46" font-family="JetBrains Mono, monospace" font-size="11" fill="#991b1b" font-weight="600">2. POLICY BOUNDARY</text>
+          <text x="262" y="68" font-family="Inter, sans-serif" font-size="13" fill="#161614" font-weight="600">Permission Check &amp; Frame</text>
+          <text x="262" y="88" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#57534e">navigator.permissions.query()</text>
+          <text x="262" y="106" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#57534e">&lt;iframe /probe/restricted-policy&gt;</text>
+          <text x="262" y="124" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#991b1b">camera=(), usb=(), geo=()</text>
+
+          <line x1="476" y1="86" x2="512" y2="86" stroke="#1d4ed8" stroke-width="1.75" marker-end="url(#arrow-accent)"></line>
+
+          <!-- Step 3 -->
+          <rect x="516" y="34" width="206" height="104" rx="6" fill="#ffffff" stroke="#cfc8b8" stroke-width="1.5"></rect>
+          <text x="530" y="56" font-family="JetBrains Mono, monospace" font-size="11" fill="#1d4ed8" font-weight="600">3. TRACE CORRELATOR</text>
+          <text x="530" y="78" font-family="Inter, sans-serif" font-size="13" fill="#161614" font-weight="600">ReportingObserver + Link</text>
+          <text x="530" y="98" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#57534e">report.toJSON() -&gt; postMessage</text>
+          <text x="530" y="116" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#57534e">correlateViolationsToStep()</text>
+
+          <line x1="722" y1="86" x2="758" y2="86" stroke="#1d4ed8" stroke-width="1.75" marker-end="url(#arrow-accent)"></line>
+
+          <!-- Step 4 -->
+          <rect x="762" y="34" width="176" height="104" rx="6" fill="#18181b" stroke="#18181b" stroke-width="1.5"></rect>
+          <text x="776" y="56" font-family="JetBrains Mono, monospace" font-size="11" fill="#93c5fd" font-weight="600">4. OPFS REPLAY LOG</text>
+          <text x="776" y="78" font-family="Inter, sans-serif" font-size="13" fill="#f4f4f5" font-weight="600">perm-journal.jsonl</text>
+          <text x="776" y="98" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#d4d4d8">serializeJsonl(entries)</text>
+          <text x="776" y="116" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#86efac">parseJsonl() + disk diff</text>
+
+          <!-- Reporting-Endpoints return path -->
+          <path d="M 362 148 L 362 184 L 512 184" fill="none" stroke="#57534e" stroke-width="1.25" stroke-dasharray="4 3" marker-end="url(#arrow-muted)"></path>
+          <rect x="516" y="164" width="422" height="40" rx="5" fill="#ffffff" stroke="#e4dfd3"></rect>
+          <text x="530" y="188" font-family="JetBrains Mono, monospace" font-size="11" fill="#57534e">Reporting-Endpoints: perm-endpoint -&gt; POST /api/report-noop (204 No Content)</text>
+        </svg>
+        <figcaption>
+          Figure 1: Synchronous permission state probing, HTTP <code>Permissions-Policy</code> header enforcement inside
+          the child iframe, <code>ReportingObserver</code> event serialization, and OPFS JSONL persistence.
+        </figcaption>
+      </figure>
+    </section>
+
+    <section aria-labelledby="try-heading" class="section-block">
+      <div class="section-head">
+        <h2 id="try-heading">3 Things To Try</h2>
+        <output id="status-output" class="status-pill" aria-live="polite">Ready. Run step 1, 2, or 3 to collect live traces.</output>
+      </div>
+
+      <div class="try-grid">
+        <article class="try-card">
+          <div class="try-step-head">
+            <span class="try-num">1</span>
+            <h3>Scan Live Browser Matrix</h3>
+          </div>
+          <p>
+            Run a non-prompting <code>navigator.permissions.query()</code> scan across all 6 capabilities
+            (<code>camera</code>, <code>microphone</code>, <code>geolocation</code>, <code>notifications</code>,
+            <code>clipboard-read</code>, <code>persistent-storage</code>).
+          </p>
+          <button type="button" id="btn-scan-permissions" class="btn btn-primary">Scan Permissions Matrix</button>
+        </article>
+
+        <article class="try-card">
+          <div class="try-step-head">
+            <span class="try-num">2</span>
+            <h3>Replay Mocked Tool Script</h3>
+          </div>
+          <p>
+            Dispatch a 4-step tool sequence (camera, microphone, geolocation, WebUSB) inside the
+            <code>/probe/restricted-policy</code> iframe and correlate real <code>ReportingObserver</code> denials.
+          </p>
+          <button type="button" id="btn-run-replay" class="btn btn-primary">Replay Tool Script in Iframe</button>
+        </article>
+
+        <article class="try-card">
+          <div class="try-step-head">
+            <span class="try-num">3</span>
+            <h3>Persist &amp; Diff OPFS Journal</h3>
+          </div>
+          <p>
+            Write <code>perm-journal.jsonl</code> to the Origin Private File System (or memory fallback), parse it back
+            via <code>parseJsonl()</code>, and inspect the live disk diff.
+          </p>
+          <button type="button" id="btn-persist-opfs" class="btn btn-primary">Persist &amp; Diff OPFS JSONL</button>
+        </article>
+      </div>
+    </section>
+
+    <section aria-labelledby="posture-heading" class="section-block">
+      <div class="section-head">
+        <h2 id="posture-heading">Live Capability Posture &amp; Permission Matrix</h2>
+        <div class="kpi-strip" aria-label="Posture summary metrics">
+          <div class="kpi-chip">
+            <span class="kpi-label">Posture</span>
+            <strong id="kpi-posture" class="kpi-value">unscanned</strong>
+          </div>
+          <div class="kpi-chip">
+            <span class="kpi-label">Journal Entries</span>
+            <strong id="kpi-entries" class="kpi-value">0</strong>
+          </div>
+          <div class="kpi-chip">
+            <span class="kpi-label">Policy Enforced</span>
+            <strong id="kpi-enforced" class="kpi-value">0</strong>
+          </div>
+          <div class="kpi-chip">
+            <span class="kpi-label">Violations Linked</span>
+            <strong id="kpi-violations" class="kpi-value">0</strong>
+          </div>
+          <div class="kpi-chip">
+            <span class="kpi-label">OPFS Store</span>
+            <strong id="kpi-opfs" class="kpi-value">checking...</strong>
+          </div>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table class="data-table">
+          <caption>Browser <code>navigator.permissions.query()</code> posture merged with replay journal observations</caption>
+          <thead>
+            <tr>
+              <th scope="col">Capability</th>
+              <th scope="col">Policy Directive</th>
+              <th scope="col">Browser Query State</th>
+              <th scope="col">Iframe Policy</th>
+              <th scope="col">Replay Attempts</th>
+              <th scope="col">Violations</th>
+              <th scope="col">Effective Posture</th>
+            </tr>
+          </thead>
+          <tbody id="matrix-tbody">
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section aria-labelledby="iframe-lab-heading" class="section-block">
+      <div class="section-head">
+        <h2 id="iframe-lab-heading">Sandboxed Policy Boundary &amp; Step Correlator</h2>
+        <div class="toolbar-group">
+          <button type="button" class="btn btn-sm" data-single-probe="camera" data-tool="media.capture_video_frame">Probe Camera</button>
+          <button type="button" class="btn btn-sm" data-single-probe="microphone" data-tool="media.capture_audio_snippet">Probe Mic</button>
+          <button type="button" class="btn btn-sm" data-single-probe="geolocation" data-tool="context.read_geolocation">Probe Geo</button>
+          <button type="button" class="btn btn-sm" data-single-probe="usb" data-tool="hardware.enumerate_usb_device">Probe WebUSB</button>
+          <button type="button" id="btn-reload-frame" class="btn btn-subtle btn-sm">Reload Iframe</button>
+        </div>
+      </div>
+
+      <div class="lab-split">
+        <div class="frame-panel">
+          <div class="panel-header">
+            <span class="panel-title">Live Frame: <code>/probe/restricted-policy</code></span>
+            <span id="frame-ready-badge" class="badge badge-muted">loading...</span>
+          </div>
+          <iframe
+            id="probe-frame"
+            class="probe-iframe"
+            src="/probe/restricted-policy"
+            title="Restricted Permissions-Policy Probe Frame"
+          ></iframe>
+        </div>
+
+        <div class="correlator-panel">
+          <div class="panel-header">
+            <span class="panel-title">Correlated Step &lt;-&gt; Violation Links</span>
+            <span id="correlation-count-badge" class="badge badge-muted">0 links</span>
+          </div>
+          <div class="table-wrap compact-table-wrap">
+            <table class="data-table compact-table">
+              <caption>Events linked by <code>correlateViolationsToStep()</code></caption>
+              <thead>
+                <tr>
+                  <th scope="col">Step</th>
+                  <th scope="col">Tool</th>
+                  <th scope="col">Feature</th>
+                  <th scope="col">Origin Frame</th>
+                  <th scope="col">Delta</th>
+                  <th scope="col">Disposition</th>
+                </tr>
+              </thead>
+              <tbody id="correlation-tbody">
+                <tr>
+                  <td colspan="6" class="empty-cell">No ReportingObserver violations correlated yet. Run Step 2 to execute probes inside /probe/restricted-policy.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section aria-labelledby="inspector-heading" class="section-block">
+      <div class="section-head">
+        <h2 id="inspector-heading">OPFS JSONL Journal &amp; Policy Wire Inspector</h2>
+        <div class="toolbar-group">
+          <button type="button" id="btn-read-opfs" class="btn btn-sm">Load &amp; Round-Trip OPFS</button>
+          <button type="button" id="btn-export-jsonl" class="btn btn-sm">Export .jsonl</button>
+          <button type="button" id="btn-copy-jsonl" class="btn btn-sm">Copy JSONL</button>
+          <button type="button" id="btn-clear-journal" class="btn btn-danger-outline btn-sm">Clear Journal</button>
+        </div>
+      </div>
+
+      <div class="wire-stack">
+        <details name="wire" open class="wire-details">
+          <summary class="wire-summary">
+            <span>OPFS JSONL Journal &amp; Disk Diff (<code>perm-journal.jsonl</code>)</span>
+            <span id="journal-line-count" class="summary-meta">0 lines</span>
+          </summary>
+          <div class="wire-body">
+            <div class="wire-subgrid">
+              <div>
+                <p class="code-label">Live In-Memory JSONL Stream (<code>serializeJsonl(entries)</code>)</p>
+                <pre id="jsonl-view" class="code-view" tabindex="0"><code id="jsonl-code"># Empty journal. Scan permissions or replay tool script to emit JSONL records.</code></pre>
+              </div>
+              <div>
+                <p class="code-label">OPFS Persisted File vs In-Memory Diff (<code>perm-journal.jsonl</code>)</p>
+                <pre id="diff-view" class="code-view" tabindex="0"><code id="diff-code"># Persist to OPFS (Thing 3) to inspect byte-accurate disk vs memory line diff.</code></pre>
+              </div>
+            </div>
+          </div>
+        </details>
+
+        <details name="wire" class="wire-details">
+          <summary class="wire-summary">
+            <span>HTTP Policy &amp; Reporting Wire Headers (<code>GET /</code> &amp; <code>GET /probe/restricted-policy</code>)</span>
+            <span id="wire-header-status" class="summary-meta">live fetch pending</span>
+          </summary>
+          <div class="wire-body">
+            <div class="wire-subgrid">
+              <div>
+                <p class="code-label">Measured HTTP Response Headers</p>
+                <pre id="headers-view" class="code-view" tabindex="0"><code id="headers-code">Fetching live headers from / and /probe/restricted-policy...</code></pre>
+              </div>
+              <div>
+                <p class="code-label">Raw Serialized <code>ReportingObserver</code> Events (<code>report.toJSON()</code>)</p>
+                <pre id="reports-view" class="code-view" tabindex="0"><code id="reports-code">[]</code></pre>
+              </div>
+            </div>
+          </div>
+        </details>
+
+        <details name="wire" class="wire-details">
+          <summary class="wire-summary">
+            <span>Correlated Trace &amp; Posture Summary JSON (<code>correlateViolationsToStep()</code> + <code>summarizePolicyPosture()</code>)</span>
+            <span id="posture-json-meta" class="summary-meta">unscanned</span>
+          </summary>
+          <div class="wire-body">
+            <pre id="posture-view" class="code-view" tabindex="0"><code id="posture-code">{}</code></pre>
+          </div>
+        </details>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <p>
+        Built as a standalone Cloudflare Workers + Web Platform capability audit tool. Zero inline scripts, zero
+        <code>innerHTML</code>, explicit CSP and <code>Permissions-Policy</code> boundaries.
+      </p>
+      <p class="footer-links">
+        <a href="/probe/restricted-policy">Open /probe/restricted-policy directly</a>
+        <span aria-hidden="true">·</span>
+        <a href="/api/policy-meta">Policy metadata JSON</a>
+      </p>
+    </div>
+  </footer>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
