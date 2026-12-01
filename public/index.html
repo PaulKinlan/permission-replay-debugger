@@ -65,6 +65,141 @@
         </div>
       </div>
     </section>
+    <nav class="lab-jump-bar" aria-label="Quick section navigation">
+      <a class="jump-pill jump-pill-code" href="#developer-code">&lt;/&gt; Code &amp; Page Setup</a>
+      <a class="jump-pill jump-pill-demo" href="#live-demo">&#9654; Skip to Live Interactive Demo</a>
+    </nav>
+    <section id="developer-code" class="dev-blueprint" aria-label="Developer code and future of web development blueprint">
+      <div class="blueprint-header">
+        <span class="blueprint-eyebrow">Developer Code &amp; Future of Web Development</span>
+        <h2>What You Actually Write With This Pattern</h2>
+        <p class="blueprint-intro">Inspect capability state before invocation with <code>navigator.permissions.query()</code>, isolate sub-frame execution behind HTTP <code>Permissions-Policy</code> headers, capture <code>ReportingObserver</code> violations, and persist correlated traces as OPFS JSONL records (<code>perm-journal.jsonl</code>).</p>
+        <div class="blueprint-files" aria-label="Real implementation source files">
+          <span class="blueprint-files-label">Real source files:</span>
+          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/permission-replay-debugger/blob/main/public/index.html" target="_blank" rel="noopener noreferrer">public/index.html</a>
+          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/permission-replay-debugger/blob/main/public/lib/perm-journal.js" target="_blank" rel="noopener noreferrer">public/lib/perm-journal.js</a>
+          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/permission-replay-debugger/blob/main/public/app.js" target="_blank" rel="noopener noreferrer">public/app.js</a>
+          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/permission-replay-debugger/blob/main/src/worker.ts" target="_blank" rel="noopener noreferrer">src/worker.ts</a>
+        </div>
+      </div>
+      <div class="blueprint-compare">
+        <div class="blueprint-col">
+          <span class="blueprint-col-label blueprint-label-today">Today's pattern (the friction)</span>
+          <pre class="code-view blueprint-code" tabindex="0"><code>// Direct device calls trigger unlogged prompts or throw opaque errors across frames
+async function captureFrame() {
+  try {
+    // No pre-flight permission query, no frame policy check, and no audit log
+    const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+    return stream.getVideoTracks()[0];
+  } catch (err) {
+    // Cannot separate user denial from HTTP Permissions-Policy enforcement
+    console.warn("Capture failed:", err.name);
+    return null;
+  }
+}</code></pre>
+        </div>
+        <div class="blueprint-col">
+          <span class="blueprint-col-label blueprint-label-future">With this pattern (what you author)</span>
+          <pre class="code-view blueprint-code" tabindex="0"><code>// public/app.js + public/probe-client.js — query, observe violations, and persist OPFS JSONL
+const status = await navigator.permissions.query({ name: "camera" });
+const allowedByFrame = document.permissionsPolicy?.allowsFeature("camera") ?? null;
+
+const observer = new ReportingObserver(
+  (reports) =&gt; reports.forEach((r) =&gt; forwardReport(r.toJSON())),
+  { types: ["permissions-policy-violation", "feature-policy-violation"], buffered: true },
+);
+observer.observe();
+
+// Persist correlated records to Origin Private File System as newline-delimited JSON
+const root = await navigator.storage.getDirectory();
+const handle = await root.getFileHandle("perm-journal.jsonl", { create: true });
+const writable = await handle.createWritable();
+await writable.write(serializeJsonl(correlated.entries));
+await writable.close();</code></pre>
+        </div>
+      </div>
+      <details class="blueprint-details blueprint-setup" open>
+        <summary>Complete Page Setup: Real Definition, HTML Markup &amp; Wiring</summary>
+        <p class="blueprint-setup-note">End-to-end wiring from the restricted probe <code>&lt;iframe&gt;</code> in <code>public/index.html</code>, the <code>PERMISSION_PROBES</code> matrix and OPFS JSONL record format in <code>public/lib/perm-journal.js</code>, <code>ReportingObserver</code> forwarding in <code>public/probe-client.js</code> &amp; <code>public/app.js</code>, and <code>Permissions-Policy</code> + <code>Reporting-Endpoints</code> headers in <code>src/worker.ts</code>.</p>
+        <pre class="code-view blueprint-code" tabindex="0"><code>&lt;!-- 1. Page HTML Setup (public/index.html) --&gt;
+&lt;button type="button" id="btn-scan-permissions"&gt;Scan Permissions Matrix&lt;/button&gt;
+&lt;button type="button" id="btn-run-replay"&gt;Replay Tool Script in Iframe&lt;/button&gt;
+&lt;button type="button" id="btn-persist-opfs"&gt;Persist &amp;amp; Diff OPFS JSONL&lt;/button&gt;
+&lt;iframe id="probe-frame" class="probe-iframe" src="/probe/restricted-policy" title="Restricted Permissions-Policy Probe Frame"&gt;&lt;/iframe&gt;
+&lt;script type="module" src="/app.js"&gt;&lt;/script&gt;
+
+// 2. Concrete Audited Permission List &amp; OPFS JSONL Entry (public/lib/perm-journal.js)
+export const PERMISSION_PROBES = [
+  { name: "camera", policyDirective: "camera", apiSurface: "navigator.mediaDevices.getUserMedia({ video: true })", iframeProbe: true },
+  { name: "microphone", policyDirective: "microphone", apiSurface: "navigator.mediaDevices.getUserMedia({ audio: true })", iframeProbe: true },
+  { name: "geolocation", policyDirective: "geolocation", apiSurface: "navigator.geolocation.getCurrentPosition()", iframeProbe: true },
+  { name: "notifications", policyDirective: null, apiSurface: "Notification.requestPermission()", iframeProbe: false },
+  { name: "clipboard-read", policyDirective: "clipboard-read", apiSurface: "navigator.clipboard.readText()", iframeProbe: false },
+  { name: "persistent-storage", policyDirective: null, apiSurface: "navigator.storage.persist()", iframeProbe: false },
+];
+const journalEntry = createJournalEntry({
+  id: "2026-12-01T20:00:00.125Z|step-01|media.capture_video_frame|camera|permissions-policy-iframe",
+  step: "step-01",
+  toolName: "media.capture_video_frame",
+  origin: window.location.origin,
+  permissionName: "camera",
+  state: "policy-blocked",
+  source: "permissions-policy-iframe",
+  detail: 'NotAllowedError: Permissions policy "camera" blocked.',
+  ts: "2026-12-01T20:00:00.125Z",
+  frameUrl: `${window.location.origin}/probe/restricted-policy`,
+  correlationId: "step-01:camera:req-1",
+});
+
+// 3. Page Bootstrap, Iframe Probe &amp; Edge Policy Headers (public/app.js + public/probe-client.js + src/worker.ts)
+// src/worker.ts serves GET /probe/restricted-policy with:
+//   Permissions-Policy: camera=(), microphone=(), geolocation=(), usb=(), payment=()
+//   Reporting-Endpoints: perm-endpoint="https://&lt;origin&gt;/api/report-noop"
+// public/probe-client.js forwards serialized ReportingObserver records to parent:
+new ReportingObserver((reports) =&gt; reports.forEach((r) =&gt; window.parent.postMessage({ kind: "probe:violation-report", report: r.toJSON() }, location.origin)), {
+  types: ["permissions-policy-violation", "feature-policy-violation"], buffered: true,
+}).observe();
+
+// public/app.js correlates events and persists newline-delimited JSON in OPFS:
+state.correlationResult = correlateViolationsToStep(state.rawEntries, state.reportEvents);
+const root = await navigator.storage.getDirectory();
+const handle = await root.getFileHandle("perm-journal.jsonl", { create: true });
+const writable = await handle.createWritable();
+await writable.write(serializeJsonl(state.correlationResult.entries));
+await writable.close();</code></pre>
+      </details>
+      <details class="blueprint-details">
+        <summary>Core Plumbing Required Today (Browser + Edge / Protocol Contract)</summary>
+        <pre class="code-view blueprint-code" tabindex="0"><code>// src/worker.ts + public/lib/perm-journal.js — edge policy headers &amp; deterministic step correlation
+// HTTP response headers served on GET /probe/restricted-policy:
+// Permissions-Policy: camera=(), microphone=(), geolocation=(), usb=(), payment=()
+// Reporting-Endpoints: perm-endpoint="https://&lt;origin&gt;/api/report-noop"
+// Content-Security-Policy: default-src 'self'; frame-ancestors 'self'; ...
+
+const entry = createJournalEntry({
+  step: "step-01", toolName: "media.capture_video_frame",
+  origin: location.origin, permissionName: "camera", state: "policy-blocked",
+  source: "iframe-probe", frameUrl: "/probe/restricted-policy", correlationId,
+});
+const { entries, correlations } = correlateViolationsToStep([entry], reportEvents);
+const posture = summarizePolicyPosture(permissionStates, entries);</code></pre>
+      </details>
+      <div class="blueprint-shifts">
+        <div class="blueprint-shift-card">
+          <span class="blueprint-shift-label">What disappears</span>
+          <p>Blind <code>getUserMedia</code> and <code>getCurrentPosition</code> calls that trigger surprise prompts or fail silently without attribution across nested iframes.</p>
+        </div>
+        <div class="blueprint-shift-card">
+          <span class="blueprint-shift-label">What becomes explicit</span>
+          <p>Pre-flight <code>PermissionStatus</code> queries, HTTP <code>Permissions-Policy</code> allowlists per frame, <code>ReportingObserver</code> violation records, and reproducible OPFS JSONL audit journals.</p>
+        </div>
+        <div class="blueprint-shift-card">
+          <span class="blueprint-shift-label">Platform gaps remaining</span>
+          <p>Not all capabilities expose <code>navigator.permissions.query()</code> names or <code>document.permissionsPolicy.allowsFeature()</code> uniformly across browsers, and frame-level <code>ReportingObserver</code> traces require explicit <code>postMessage</code> forwarding to parent debuggers.</p>
+        </div>
+      </div>
+    </section>
+    <div id="live-demo" class="live-demo-anchor" tabindex="-1"></div>
 
     <section aria-labelledby="concepts-heading" class="section-block">
       <h2 id="concepts-heading" class="visually-hidden">Architecture overview</h2>
@@ -326,137 +461,6 @@
               </tbody>
             </table>
           </div>
-        </div>
-      </div>
-    </section>
-
-    <section class="dev-blueprint" aria-label="Developer code and future of web development blueprint">
-      <div class="blueprint-header">
-        <span class="blueprint-eyebrow">Developer Code &amp; Future of Web Development</span>
-        <h2>What You Actually Write With This Pattern</h2>
-        <p class="blueprint-intro">Inspect capability state before invocation with <code>navigator.permissions.query()</code>, isolate sub-frame execution behind HTTP <code>Permissions-Policy</code> headers, capture <code>ReportingObserver</code> violations, and persist correlated traces as OPFS JSONL records (<code>perm-journal.jsonl</code>).</p>
-        <div class="blueprint-files" aria-label="Real implementation source files">
-          <span class="blueprint-files-label">Real source files:</span>
-          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/permission-replay-debugger/blob/main/public/index.html" target="_blank" rel="noopener noreferrer">public/index.html</a>
-          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/permission-replay-debugger/blob/main/public/lib/perm-journal.js" target="_blank" rel="noopener noreferrer">public/lib/perm-journal.js</a>
-          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/permission-replay-debugger/blob/main/public/app.js" target="_blank" rel="noopener noreferrer">public/app.js</a>
-          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/permission-replay-debugger/blob/main/src/worker.ts" target="_blank" rel="noopener noreferrer">src/worker.ts</a>
-        </div>
-      </div>
-      <div class="blueprint-compare">
-        <div class="blueprint-col">
-          <span class="blueprint-col-label blueprint-label-today">Today's pattern (the friction)</span>
-          <pre class="code-view blueprint-code" tabindex="0"><code>// Direct device calls trigger unlogged prompts or throw opaque errors across frames
-async function captureFrame() {
-  try {
-    // No pre-flight permission query, no frame policy check, and no audit log
-    const stream = await navigator.mediaDevices.getUserMedia({ video: true });
-    return stream.getVideoTracks()[0];
-  } catch (err) {
-    // Cannot separate user denial from HTTP Permissions-Policy enforcement
-    console.warn("Capture failed:", err.name);
-    return null;
-  }
-}</code></pre>
-        </div>
-        <div class="blueprint-col">
-          <span class="blueprint-col-label blueprint-label-future">With this pattern (what you author)</span>
-          <pre class="code-view blueprint-code" tabindex="0"><code>// public/app.js + public/probe-client.js — query, observe violations, and persist OPFS JSONL
-const status = await navigator.permissions.query({ name: "camera" });
-const allowedByFrame = document.permissionsPolicy?.allowsFeature("camera") ?? null;
-
-const observer = new ReportingObserver(
-  (reports) =&gt; reports.forEach((r) =&gt; forwardReport(r.toJSON())),
-  { types: ["permissions-policy-violation", "feature-policy-violation"], buffered: true },
-);
-observer.observe();
-
-// Persist correlated records to Origin Private File System as newline-delimited JSON
-const root = await navigator.storage.getDirectory();
-const handle = await root.getFileHandle("perm-journal.jsonl", { create: true });
-const writable = await handle.createWritable();
-await writable.write(serializeJsonl(correlated.entries));
-await writable.close();</code></pre>
-        </div>
-      </div>
-      <details class="blueprint-details blueprint-setup" open>
-        <summary>Complete Page Setup: Real Definition, HTML Markup &amp; Wiring</summary>
-        <p class="blueprint-setup-note">End-to-end wiring from the restricted probe <code>&lt;iframe&gt;</code> in <code>public/index.html</code>, the <code>PERMISSION_PROBES</code> matrix and OPFS JSONL record format in <code>public/lib/perm-journal.js</code>, <code>ReportingObserver</code> forwarding in <code>public/probe-client.js</code> &amp; <code>public/app.js</code>, and <code>Permissions-Policy</code> + <code>Reporting-Endpoints</code> headers in <code>src/worker.ts</code>.</p>
-        <pre class="code-view blueprint-code" tabindex="0"><code>&lt;!-- 1. Page HTML Setup (public/index.html) --&gt;
-&lt;button type="button" id="btn-scan-permissions"&gt;Scan Permissions Matrix&lt;/button&gt;
-&lt;button type="button" id="btn-run-replay"&gt;Replay Tool Script in Iframe&lt;/button&gt;
-&lt;button type="button" id="btn-persist-opfs"&gt;Persist &amp;amp; Diff OPFS JSONL&lt;/button&gt;
-&lt;iframe id="probe-frame" class="probe-iframe" src="/probe/restricted-policy" title="Restricted Permissions-Policy Probe Frame"&gt;&lt;/iframe&gt;
-&lt;script type="module" src="/app.js"&gt;&lt;/script&gt;
-
-// 2. Concrete Audited Permission List &amp; OPFS JSONL Entry (public/lib/perm-journal.js)
-export const PERMISSION_PROBES = [
-  { name: "camera", policyDirective: "camera", apiSurface: "navigator.mediaDevices.getUserMedia({ video: true })", iframeProbe: true },
-  { name: "microphone", policyDirective: "microphone", apiSurface: "navigator.mediaDevices.getUserMedia({ audio: true })", iframeProbe: true },
-  { name: "geolocation", policyDirective: "geolocation", apiSurface: "navigator.geolocation.getCurrentPosition()", iframeProbe: true },
-  { name: "notifications", policyDirective: null, apiSurface: "Notification.requestPermission()", iframeProbe: false },
-  { name: "clipboard-read", policyDirective: "clipboard-read", apiSurface: "navigator.clipboard.readText()", iframeProbe: false },
-  { name: "persistent-storage", policyDirective: null, apiSurface: "navigator.storage.persist()", iframeProbe: false },
-];
-const journalEntry = createJournalEntry({
-  id: "2026-12-01T20:00:00.125Z|step-01|media.capture_video_frame|camera|permissions-policy-iframe",
-  step: "step-01",
-  toolName: "media.capture_video_frame",
-  origin: window.location.origin,
-  permissionName: "camera",
-  state: "policy-blocked",
-  source: "permissions-policy-iframe",
-  detail: 'NotAllowedError: Permissions policy "camera" blocked.',
-  ts: "2026-12-01T20:00:00.125Z",
-  frameUrl: `${window.location.origin}/probe/restricted-policy`,
-  correlationId: "step-01:camera:req-1",
-});
-
-// 3. Page Bootstrap, Iframe Probe &amp; Edge Policy Headers (public/app.js + public/probe-client.js + src/worker.ts)
-// src/worker.ts serves GET /probe/restricted-policy with:
-//   Permissions-Policy: camera=(), microphone=(), geolocation=(), usb=(), payment=()
-//   Reporting-Endpoints: perm-endpoint="https://&lt;origin&gt;/api/report-noop"
-// public/probe-client.js forwards serialized ReportingObserver records to parent:
-new ReportingObserver((reports) =&gt; reports.forEach((r) =&gt; window.parent.postMessage({ kind: "probe:violation-report", report: r.toJSON() }, location.origin)), {
-  types: ["permissions-policy-violation", "feature-policy-violation"], buffered: true,
-}).observe();
-
-// public/app.js correlates events and persists newline-delimited JSON in OPFS:
-state.correlationResult = correlateViolationsToStep(state.rawEntries, state.reportEvents);
-const root = await navigator.storage.getDirectory();
-const handle = await root.getFileHandle("perm-journal.jsonl", { create: true });
-const writable = await handle.createWritable();
-await writable.write(serializeJsonl(state.correlationResult.entries));
-await writable.close();</code></pre>
-      </details>
-      <details class="blueprint-details" open>
-        <summary>Core Plumbing Required Today (Browser + Edge / Protocol Contract)</summary>
-        <pre class="code-view blueprint-code" tabindex="0"><code>// src/worker.ts + public/lib/perm-journal.js — edge policy headers &amp; deterministic step correlation
-// HTTP response headers served on GET /probe/restricted-policy:
-// Permissions-Policy: camera=(), microphone=(), geolocation=(), usb=(), payment=()
-// Reporting-Endpoints: perm-endpoint="https://&lt;origin&gt;/api/report-noop"
-// Content-Security-Policy: default-src 'self'; frame-ancestors 'self'; ...
-
-const entry = createJournalEntry({
-  step: "step-01", toolName: "media.capture_video_frame",
-  origin: location.origin, permissionName: "camera", state: "policy-blocked",
-  source: "iframe-probe", frameUrl: "/probe/restricted-policy", correlationId,
-});
-const { entries, correlations } = correlateViolationsToStep([entry], reportEvents);
-const posture = summarizePolicyPosture(permissionStates, entries);</code></pre>
-      </details>
-      <div class="blueprint-shifts">
-        <div class="blueprint-shift-card">
-          <span class="blueprint-shift-label">What disappears</span>
-          <p>Blind <code>getUserMedia</code> and <code>getCurrentPosition</code> calls that trigger surprise prompts or fail silently without attribution across nested iframes.</p>
-        </div>
-        <div class="blueprint-shift-card">
-          <span class="blueprint-shift-label">What becomes explicit</span>
-          <p>Pre-flight <code>PermissionStatus</code> queries, HTTP <code>Permissions-Policy</code> allowlists per frame, <code>ReportingObserver</code> violation records, and reproducible OPFS JSONL audit journals.</p>
-        </div>
-        <div class="blueprint-shift-card">
-          <span class="blueprint-shift-label">Platform gaps remaining</span>
-          <p>Not all capabilities expose <code>navigator.permissions.query()</code> names or <code>document.permissionsPolicy.allowsFeature()</code> uniformly across browsers, and frame-level <code>ReportingObserver</code> traces require explicit <code>postMessage</code> forwarding to parent debuggers.</p>
         </div>
       </div>
     </section>
