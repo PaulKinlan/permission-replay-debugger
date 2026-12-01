@@ -126,6 +126,7 @@ export interface PolicyPostureSummary {
     totalEntries: number;
     correlatedViolations: number;
     blockedSteps: number;
+    silentPolicyBlocks: number;
     origins: string[];
     tools: string[];
   };

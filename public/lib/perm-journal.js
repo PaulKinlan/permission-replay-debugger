@@ -329,15 +329,6 @@ export function correlateViolationsToStep(entries = [], reportEvents = [], optio
         continue;
       }
 
-      if (
-        violation.url &&
-        entry.frameUrl &&
-        violation.url !== entry.frameUrl &&
-        violation.origin === entryOrigin
-      ) {
-        // Same origin but different path on the same origin: slight penalty vs exact frameUrl match
-      }
-
       const entryTsMs = toEpochMs(entry.ts);
       const deltaMs = violation.reportTsMs - entryTsMs;
 
@@ -352,8 +343,12 @@ export function correlateViolationsToStep(entries = [], reportEvents = [], optio
       if (entry.source === "permissions-api") {
         score += 2500;
       }
-      if (violation.url && entry.frameUrl && violation.url === entry.frameUrl) {
-        score -= 100;
+      if (violation.url && entry.frameUrl) {
+        if (violation.url === entry.frameUrl) {
+          score -= 100;
+        } else if (violation.origin === entryOrigin) {
+          score += 50;
+        }
       }
       if (
         violation.explicitStep !== null &&
@@ -540,6 +535,7 @@ export function summarizePolicyPosture(permissionStates = [], journalEntries = [
 
   let totalViolations = 0;
   let totalBlockedSteps = 0;
+  let silentPolicyBlocks = 0;
   const originSet = new Set();
   const toolSet = new Set();
 
@@ -552,8 +548,19 @@ export function summarizePolicyPosture(permissionStates = [], journalEntries = [
     }
     const vCount = Array.isArray(entry?.violations) ? entry.violations.length : 0;
     totalViolations += vCount;
-    if (entry?.state === "policy-blocked" || entry?.policyEnforced === true || vCount > 0) {
+    const isBlockedOrDenied =
+      entry?.state === "policy-blocked" ||
+      entry?.policyEnforced === true ||
+      vCount > 0;
+    if (isBlockedOrDenied) {
       totalBlockedSteps += 1;
+    }
+    if (
+      entry?.source !== "permissions-api" &&
+      (entry?.state === "policy-blocked" || entry?.state === "denied") &&
+      vCount === 0
+    ) {
+      silentPolicyBlocks += 1;
     }
   }
 
@@ -639,6 +646,7 @@ export function summarizePolicyPosture(permissionStates = [], journalEntries = [
       totalEntries: journalEntries.length,
       correlatedViolations: totalViolations,
       blockedSteps: totalBlockedSteps,
+      silentPolicyBlocks,
       origins: Array.from(originSet),
       tools: Array.from(toolSet),
     },

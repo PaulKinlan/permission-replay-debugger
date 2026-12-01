@@ -6,6 +6,7 @@ import {
   parseJsonl,
   summarizePolicyPosture,
 } from "/lib/perm-journal.js";
+import { highlightElement, tokenizeCode } from "/lib/syntax-highlight.js";
 
 const OPFS_FILENAME = "perm-journal.jsonl";
 const SCRIPTED_REPLAY_STEPS = [
@@ -41,6 +42,7 @@ const els = {
   kpiEntries: document.getElementById("kpi-entries"),
   kpiEnforced: document.getElementById("kpi-enforced"),
   kpiViolations: document.getElementById("kpi-violations"),
+  kpiGaps: document.getElementById("kpi-gaps"),
   kpiOpfs: document.getElementById("kpi-opfs"),
   matrixTbody: document.getElementById("matrix-tbody"),
   correlationTbody: document.getElementById("correlation-tbody"),
@@ -122,6 +124,9 @@ function renderKpis(posture) {
   if (els.kpiViolations) {
     els.kpiViolations.textContent = String(posture.journalStats.correlatedViolations);
   }
+  if (els.kpiGaps) {
+    els.kpiGaps.textContent = String(posture.journalStats.silentPolicyBlocks);
+  }
   if (els.kpiOpfs) {
     els.kpiOpfs.textContent = state.opfsMode;
   }
@@ -193,6 +198,8 @@ function renderMatrix(posture) {
     const tdViolations = document.createElement("td");
     if (cap.violationCount > 0) {
       tdViolations.appendChild(makeBadge(`${cap.violationCount} report`, "danger"));
+    } else if (cap.policyBlockedCount > 0) {
+      tdViolations.appendChild(makeBadge("0 (silent gap)", "warn"));
     } else {
       tdViolations.textContent = "0";
     }
@@ -381,8 +388,11 @@ function renderJournalAndDiff() {
 
   if (els.jsonlCode) {
     if (entries.length === 0) {
-      els.jsonlCode.textContent =
-        "# Empty journal. Scan permissions or replay tool script to emit JSONL records.";
+      highlightElement(
+        els.jsonlCode,
+        "# Empty journal. Scan permissions or replay tool sequence to emit JSONL records.",
+        "wire",
+      );
     } else {
       const fragment = document.createDocumentFragment();
       const lines = jsonlText.trimEnd().split("\n");
@@ -393,15 +403,23 @@ function renderJournalAndDiff() {
         const num = document.createElement("span");
         num.className = "tok-muted";
         num.textContent = `${String(idx + 1).padStart(2, "0")}  `;
+        row.appendChild(num);
 
-        const body = document.createElement("span");
-        body.className = "tok-eq";
-        body.textContent = line;
+        for (const token of tokenizeCode(line, "json")) {
+          if (token.type === "plain") {
+            row.appendChild(document.createTextNode(token.value));
+          } else {
+            const span = document.createElement("span");
+            span.className = `hl-${token.type}`;
+            span.textContent = token.value;
+            row.appendChild(span);
+          }
+        }
 
-        row.append(num, body);
         fragment.appendChild(row);
       });
       els.jsonlCode.replaceChildren(fragment);
+      els.jsonlCode.dataset.highlighted = "true";
     }
   }
 
@@ -420,24 +438,32 @@ function renderJournalAndDiff() {
 
 function renderWireInspector(posture) {
   if (els.headersCode) {
-    els.headersCode.textContent = state.wireHeadersText;
+    highlightElement(els.headersCode, state.wireHeadersText, "wire");
   }
   if (els.reportsCode) {
-    els.reportsCode.textContent = JSON.stringify(state.reportEvents, null, 2);
+    highlightElement(
+      els.reportsCode,
+      JSON.stringify(state.reportEvents, null, 2),
+      "json",
+    );
   }
   if (els.postureCode) {
-    els.postureCode.textContent = JSON.stringify(
-      {
-        posture,
-        correlationSummary: state.correlationResult.summary,
-        correlations: state.correlationResult.correlations,
-      },
-      null,
-      2,
+    highlightElement(
+      els.postureCode,
+      JSON.stringify(
+        {
+          posture,
+          correlationSummary: state.correlationResult.summary,
+          correlations: state.correlationResult.correlations,
+        },
+        null,
+        2,
+      ),
+      "json",
     );
   }
   if (els.postureJsonMeta) {
-    els.postureJsonMeta.textContent = `${posture.postureLabel} · ${state.correlationResult.summary.matchedCount} matched`;
+    els.postureJsonMeta.textContent = `${posture.postureLabel} · ${state.correlationResult.summary.matchedCount} matched · ${posture.journalStats.silentPolicyBlocks} silent gap${posture.journalStats.silentPolicyBlocks === 1 ? "" : "s"}`;
   }
 }
 
@@ -451,6 +477,7 @@ async function inspectLiveWireHeaders() {
     const formatHeaders = (label, res) => {
       const keys = [
         "content-type",
+        "cache-control",
         "permissions-policy",
         "reporting-endpoints",
         "content-security-policy",
@@ -961,6 +988,10 @@ for (const button of document.querySelectorAll("button[data-single-probe]")) {
       void runSingleProbe(capability, toolName);
     }
   });
+}
+
+for (const codeEl of document.querySelectorAll("pre.blueprint-code code")) {
+  highlightElement(/** @type {HTMLElement} */ (codeEl), undefined, "js");
 }
 
 recomputeAndRender();

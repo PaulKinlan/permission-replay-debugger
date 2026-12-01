@@ -43,279 +43,37 @@
       <p class="eyebrow">Browser Capability &amp; Policy Boundary Telemetry</p>
       <h1>Permission Replay Debugger</h1>
       <p class="lede">
-        Audits browser permission states without triggering user prompts, executes capability probes inside an HTTP
-        <code>Permissions-Policy</code> sandbox iframe, correlates <code>ReportingObserver</code> violation records to initiating tool steps,
-        and persists replayable JSONL traces in the Origin Private File System (OPFS).
+        Queries live browser permission states without triggering user prompts, executes capability probes inside an HTTP
+        <code>Permissions-Policy</code> sandbox iframe (<code>/probe/restricted-policy</code>), correlates
+        <code>ReportingObserver</code> violation records to initiating tool steps, and persists replayable JSONL traces in
+        the Origin Private File System (OPFS).
       </p>
     </section>
 
-    <section class="why-callout" aria-label="Why this lab exists and what it is useful for">
+    <section class="why-callout" aria-label="Hypothesis and observable signals">
       <div class="why-callout-grid">
         <div class="why-callout-item">
-          <span class="why-label">Why this exists</span>
-          <p>When multi-step scripts or automated tools touch camera, microphone, geolocation, or restricted iframes, developers rarely get a clear audit log showing why an API succeeded or was blocked by browser policy.</p>
+          <span class="why-label">Hypothesis</span>
+          <p>Recording <code>navigator.permissions.query()</code>, HTTP <code>Permissions-Policy</code> frame blocks, and <code>ReportingObserver</code> violations into a structured JSONL trace makes unattended permission escalation inspectable before shipping.</p>
         </div>
         <div class="why-callout-item">
-          <span class="why-label">What it is good for</span>
-          <p>Inspecting live Permissions API states, exercising HTTP <code>Permissions-Policy</code> iframe restrictions, and exporting structured Origin Private File System (OPFS) JSONL replay traces.</p>
+          <span class="why-label">Confirm vs. Falsify</span>
+          <p><strong>Confirm:</strong> restricted iframe probes emit <code>ReportingObserver</code> records that correlate cleanly to step IDs in OPFS JSONL. <strong>Falsify:</strong> silent browser denials block calls while emitting zero violation reports (counted under <code>Reporting Gaps</code>).</p>
         </div>
         <div class="why-callout-item">
           <span class="why-label">What to try first</span>
-          <p>Click <strong>Scan Permissions Matrix</strong> to read current browser permissions, click <strong>Replay Tool Script in Iframe</strong> to run the <code>/probe/restricted-policy</code> restricted-iframe replay check, and click <strong>Persist &amp; Diff OPFS JSONL</strong> or <strong>Export .jsonl</strong> to inspect and save the trace log.</p>
+          <p>Run <strong>Step 1</strong> to query the 6-capability matrix, <strong>Step 2</strong> to replay a 4-step tool sequence inside <code>/probe/restricted-policy</code>, and <strong>Step 3</strong> to write, parse, and diff <code>perm-journal.jsonl</code> in OPFS.</p>
         </div>
       </div>
     </section>
+
     <nav class="lab-jump-bar" aria-label="Quick section navigation">
-      <a class="jump-pill jump-pill-code" href="#developer-code">&lt;/&gt; Code &amp; Page Setup</a>
-      <a class="jump-pill jump-pill-demo" href="#live-demo">&#9654; Skip to Live Interactive Demo</a>
+      <a class="jump-pill jump-pill-demo" href="#live-demo">&#9654; Live Interactive Experiment</a>
+      <a class="jump-pill jump-pill-secondary" href="#architecture">Architecture &amp; Flow</a>
+      <a class="jump-pill jump-pill-code" href="#developer-code">&lt;/&gt; How This Is Set Up</a>
     </nav>
-    <section id="developer-code" class="dev-blueprint" aria-label="Developer code and future of web development blueprint">
-      <div class="blueprint-header">
-        <span class="blueprint-eyebrow">Developer Code &amp; Future of Web Development</span>
-        <h2>What You Actually Write With This Pattern</h2>
-        <p class="blueprint-intro">Inspect capability state before invocation with <code>navigator.permissions.query()</code>, isolate sub-frame execution behind HTTP <code>Permissions-Policy</code> headers, capture <code>ReportingObserver</code> violations, and persist correlated traces as OPFS JSONL records (<code>perm-journal.jsonl</code>).</p>
-        <div class="blueprint-files" aria-label="Real implementation source files">
-          <span class="blueprint-files-label">Real source files:</span>
-          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/permission-replay-debugger/blob/main/public/index.html" target="_blank" rel="noopener noreferrer">public/index.html</a>
-          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/permission-replay-debugger/blob/main/public/lib/perm-journal.js" target="_blank" rel="noopener noreferrer">public/lib/perm-journal.js</a>
-          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/permission-replay-debugger/blob/main/public/app.js" target="_blank" rel="noopener noreferrer">public/app.js</a>
-          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/permission-replay-debugger/blob/main/src/worker.ts" target="_blank" rel="noopener noreferrer">src/worker.ts</a>
-        </div>
-      </div>
-      <div class="blueprint-compare">
-        <div class="blueprint-col">
-          <span class="blueprint-col-label blueprint-label-today">Today's pattern (the friction)</span>
-          <pre class="code-view blueprint-code" tabindex="0"><code>// Direct device calls trigger unlogged prompts or throw opaque errors across frames
-async function captureFrame() {
-  try {
-    // No pre-flight permission query, no frame policy check, and no audit log
-    const stream = await navigator.mediaDevices.getUserMedia({ video: true });
-    return stream.getVideoTracks()[0];
-  } catch (err) {
-    // Cannot separate user denial from HTTP Permissions-Policy enforcement
-    console.warn("Capture failed:", err.name);
-    return null;
-  }
-}</code></pre>
-        </div>
-        <div class="blueprint-col">
-          <span class="blueprint-col-label blueprint-label-future">With this pattern (what you author)</span>
-          <pre class="code-view blueprint-code" tabindex="0"><code>// public/app.js + public/probe-client.js — query, observe violations, and persist OPFS JSONL
-const status = await navigator.permissions.query({ name: "camera" });
-const allowedByFrame = document.permissionsPolicy?.allowsFeature("camera") ?? null;
 
-const observer = new ReportingObserver(
-  (reports) =&gt; reports.forEach((r) =&gt; forwardReport(r.toJSON())),
-  { types: ["permissions-policy-violation", "feature-policy-violation"], buffered: true },
-);
-observer.observe();
-
-// Persist correlated records to Origin Private File System as newline-delimited JSON
-const root = await navigator.storage.getDirectory();
-const handle = await root.getFileHandle("perm-journal.jsonl", { create: true });
-const writable = await handle.createWritable();
-await writable.write(serializeJsonl(correlated.entries));
-await writable.close();</code></pre>
-        </div>
-      </div>
-      <details class="blueprint-details blueprint-setup" open>
-        <summary>Complete Page Setup: Real Definition, HTML Markup &amp; Wiring</summary>
-        <p class="blueprint-setup-note">End-to-end wiring from the restricted probe <code>&lt;iframe&gt;</code> in <code>public/index.html</code>, the <code>PERMISSION_PROBES</code> matrix and OPFS JSONL record format in <code>public/lib/perm-journal.js</code>, <code>ReportingObserver</code> forwarding in <code>public/probe-client.js</code> &amp; <code>public/app.js</code>, and <code>Permissions-Policy</code> + <code>Reporting-Endpoints</code> headers in <code>src/worker.ts</code>.</p>
-        <pre class="code-view blueprint-code" tabindex="0"><code>&lt;!-- 1. Page HTML Setup (public/index.html) --&gt;
-&lt;button type="button" id="btn-scan-permissions"&gt;Scan Permissions Matrix&lt;/button&gt;
-&lt;button type="button" id="btn-run-replay"&gt;Replay Tool Script in Iframe&lt;/button&gt;
-&lt;button type="button" id="btn-persist-opfs"&gt;Persist &amp;amp; Diff OPFS JSONL&lt;/button&gt;
-&lt;iframe id="probe-frame" class="probe-iframe" src="/probe/restricted-policy" title="Restricted Permissions-Policy Probe Frame"&gt;&lt;/iframe&gt;
-&lt;script type="module" src="/app.js"&gt;&lt;/script&gt;
-
-// 2. Concrete Audited Permission List &amp; OPFS JSONL Entry (public/lib/perm-journal.js)
-export const PERMISSION_PROBES = [
-  { name: "camera", policyDirective: "camera", apiSurface: "navigator.mediaDevices.getUserMedia({ video: true })", iframeProbe: true },
-  { name: "microphone", policyDirective: "microphone", apiSurface: "navigator.mediaDevices.getUserMedia({ audio: true })", iframeProbe: true },
-  { name: "geolocation", policyDirective: "geolocation", apiSurface: "navigator.geolocation.getCurrentPosition()", iframeProbe: true },
-  { name: "notifications", policyDirective: null, apiSurface: "Notification.requestPermission()", iframeProbe: false },
-  { name: "clipboard-read", policyDirective: "clipboard-read", apiSurface: "navigator.clipboard.readText()", iframeProbe: false },
-  { name: "persistent-storage", policyDirective: null, apiSurface: "navigator.storage.persist()", iframeProbe: false },
-];
-const journalEntry = createJournalEntry({
-  id: "2026-12-01T20:00:00.125Z|step-01|media.capture_video_frame|camera|permissions-policy-iframe",
-  step: "step-01",
-  toolName: "media.capture_video_frame",
-  origin: window.location.origin,
-  permissionName: "camera",
-  state: "policy-blocked",
-  source: "permissions-policy-iframe",
-  detail: 'NotAllowedError: Permissions policy "camera" blocked.',
-  ts: "2026-12-01T20:00:00.125Z",
-  frameUrl: `${window.location.origin}/probe/restricted-policy`,
-  correlationId: "step-01:camera:req-1",
-});
-
-// 3. Page Bootstrap, Iframe Probe &amp; Edge Policy Headers (public/app.js + public/probe-client.js + src/worker.ts)
-// src/worker.ts serves GET /probe/restricted-policy with:
-//   Permissions-Policy: camera=(), microphone=(), geolocation=(), usb=(), payment=()
-//   Reporting-Endpoints: perm-endpoint="https://&lt;origin&gt;/api/report-noop"
-// public/probe-client.js forwards serialized ReportingObserver records to parent:
-new ReportingObserver((reports) =&gt; reports.forEach((r) =&gt; window.parent.postMessage({ kind: "probe:violation-report", report: r.toJSON() }, location.origin)), {
-  types: ["permissions-policy-violation", "feature-policy-violation"], buffered: true,
-}).observe();
-
-// public/app.js correlates events and persists newline-delimited JSON in OPFS:
-state.correlationResult = correlateViolationsToStep(state.rawEntries, state.reportEvents);
-const root = await navigator.storage.getDirectory();
-const handle = await root.getFileHandle("perm-journal.jsonl", { create: true });
-const writable = await handle.createWritable();
-await writable.write(serializeJsonl(state.correlationResult.entries));
-await writable.close();</code></pre>
-      </details>
-      <details class="blueprint-details">
-        <summary>Core Plumbing Required Today (Browser + Edge / Protocol Contract)</summary>
-        <pre class="code-view blueprint-code" tabindex="0"><code>// src/worker.ts + public/lib/perm-journal.js — edge policy headers &amp; deterministic step correlation
-// HTTP response headers served on GET /probe/restricted-policy:
-// Permissions-Policy: camera=(), microphone=(), geolocation=(), usb=(), payment=()
-// Reporting-Endpoints: perm-endpoint="https://&lt;origin&gt;/api/report-noop"
-// Content-Security-Policy: default-src 'self'; frame-ancestors 'self'; ...
-
-const entry = createJournalEntry({
-  step: "step-01", toolName: "media.capture_video_frame",
-  origin: location.origin, permissionName: "camera", state: "policy-blocked",
-  source: "iframe-probe", frameUrl: "/probe/restricted-policy", correlationId,
-});
-const { entries, correlations } = correlateViolationsToStep([entry], reportEvents);
-const posture = summarizePolicyPosture(permissionStates, entries);</code></pre>
-      </details>
-      <div class="blueprint-shifts">
-        <div class="blueprint-shift-card">
-          <span class="blueprint-shift-label">What disappears</span>
-          <p>Blind <code>getUserMedia</code> and <code>getCurrentPosition</code> calls that trigger surprise prompts or fail silently without attribution across nested iframes.</p>
-        </div>
-        <div class="blueprint-shift-card">
-          <span class="blueprint-shift-label">What becomes explicit</span>
-          <p>Pre-flight <code>PermissionStatus</code> queries, HTTP <code>Permissions-Policy</code> allowlists per frame, <code>ReportingObserver</code> violation records, and reproducible OPFS JSONL audit journals.</p>
-        </div>
-        <div class="blueprint-shift-card">
-          <span class="blueprint-shift-label">Platform gaps remaining</span>
-          <p>Not all capabilities expose <code>navigator.permissions.query()</code> names or <code>document.permissionsPolicy.allowsFeature()</code> uniformly across browsers, and frame-level <code>ReportingObserver</code> traces require explicit <code>postMessage</code> forwarding to parent debuggers.</p>
-        </div>
-      </div>
-    </section>
     <div id="live-demo" class="live-demo-anchor" tabindex="-1"></div>
-
-    <section aria-labelledby="concepts-heading" class="section-block">
-      <h2 id="concepts-heading" class="visually-hidden">Architecture overview</h2>
-      <div class="concept-grid">
-        <article class="concept-card">
-          <span class="card-index">1. The Problem</span>
-          <h3>Unattributed Capability Failures</h3>
-          <p>
-            Browser agents and embedded tool frames invoke media, geolocation, clipboard, or WebUSB APIs across document
-            boundaries. When an HTTP <code>Permissions-Policy</code> header or browser permission blocks a call, standard
-            exceptions do not link the violation report back to the tool step ID and frame origin that initiated it.
-          </p>
-        </article>
-        <article class="concept-card">
-          <span class="card-index">2. The Goal</span>
-          <h3>Deterministic Policy Replay &amp; Audit</h3>
-          <p>
-            Establish a verifiable capability trace before and during tool execution: read non-prompting
-            <code>navigator.permissions.query()</code> states, test real header-enforced isolation in
-            <code>/probe/restricted-policy</code>, and bind every enforcement event to a structured JSONL audit log.
-          </p>
-        </article>
-        <article class="concept-card">
-          <span class="card-index">3. How It Works</span>
-          <h3>Cross-Frame Trace Correlation</h3>
-          <p>
-            The probe iframe registers a <code>ReportingObserver</code>, serializes violation reports with
-            <code>.toJSON()</code> to prevent <code>DataCloneError</code>, and forwards payloads over
-            <code>postMessage</code>. <code>correlateViolationsToStep()</code> matches directive, origin, and
-            timestamp delta to each tool step before writing <code>perm-journal.jsonl</code> to OPFS.
-          </p>
-        </article>
-      </div>
-    </section>
-
-    <section aria-labelledby="diagram-heading" class="section-block">
-      <div class="section-head">
-        <h2 id="diagram-heading">Runtime Boundary &amp; Correlation Flow</h2>
-        <button type="button" class="btn btn-subtle btn-sm" popovertarget="header-spec-popover">Inspect Header Contract</button>
-      </div>
-
-      <div id="header-spec-popover" popover="auto" class="spec-popover">
-        <p class="popover-title">HTTP Boundary Headers Served by Worker</p>
-        <dl class="spec-dl">
-          <dt><code>GET /</code></dt>
-          <dd><code>Content-Security-Policy: ... frame-ancestors 'self' https://aifoc.us https://*.aifoc.us http://localhost:* http://127.0.0.1:*; frame-src 'self';</code></dd>
-          <dt><code>GET /probe/restricted-policy</code></dt>
-          <dd><code>Permissions-Policy: camera=(), microphone=(), geolocation=(), usb=(), payment=()</code></dd>
-          <dt><code>Reporting-Endpoints</code></dt>
-          <dd><code>perm-endpoint="&lt;origin&gt;/api/report-noop"</code></dd>
-          <dt><code>POST /api/report-noop</code></dt>
-          <dd>Accepts browser <code>application/reports+json</code> batches and responds <code>204 No Content</code>.</dd>
-        </dl>
-      </div>
-
-      <figure class="diagram-figure">
-        <svg class="arch-svg" viewBox="0 0 960 225" width="960" height="225" role="img" aria-labelledby="arch-title arch-desc">
-          <title id="arch-title">Permission Replay Debugger Runtime Architecture</title>
-          <desc id="arch-desc">Flow from Agent Tool Step to Permission Check and Permissions-Policy Frame, through ReportingObserver and Correlator, into the OPFS JSONL Replay Log, with side delivery to /api/report-noop.</desc>
-          <defs>
-            <marker id="arrow-accent" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-              <path d="M 0 1 L 10 5 L 0 9 z" fill="#1d4ed8"></path>
-            </marker>
-            <marker id="arrow-muted" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-              <path d="M 0 1 L 10 5 L 0 9 z" fill="#57534e"></path>
-            </marker>
-          </defs>
-
-          <rect x="1" y="1" width="958" height="223" rx="8" fill="#faf8f4" stroke="#e4dfd3"></rect>
-
-          <!-- Step 1 -->
-          <rect x="22" y="34" width="186" height="104" rx="6" fill="#ffffff" stroke="#cfc8b8" stroke-width="1.5"></rect>
-          <text x="36" y="56" font-family="JetBrains Mono, monospace" font-size="11" fill="#1d4ed8" font-weight="600">1. AGENT TOOL STEP</text>
-          <text x="36" y="78" font-family="Inter, sans-serif" font-size="13" fill="#161614" font-weight="600">Tool Script / Step ID</text>
-          <text x="36" y="98" font-family="JetBrains Mono, monospace" font-size="11" fill="#57534e">step-01..04 + toolName</text>
-          <text x="36" y="116" font-family="JetBrains Mono, monospace" font-size="11" fill="#57534e">origin + ts (ISO-8601)</text>
-
-          <line x1="208" y1="86" x2="244" y2="86" stroke="#1d4ed8" stroke-width="1.75" marker-end="url(#arrow-accent)"></line>
-
-          <!-- Step 2 -->
-          <rect x="248" y="24" width="228" height="124" rx="6" fill="#ffffff" stroke="#991b1b" stroke-width="1.5" stroke-dasharray="5 3"></rect>
-          <text x="262" y="46" font-family="JetBrains Mono, monospace" font-size="11" fill="#991b1b" font-weight="600">2. POLICY BOUNDARY</text>
-          <text x="262" y="68" font-family="Inter, sans-serif" font-size="13" fill="#161614" font-weight="600">Permission Check &amp; Frame</text>
-          <text x="262" y="88" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#57534e">navigator.permissions.query()</text>
-          <text x="262" y="106" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#57534e">&lt;iframe /probe/restricted-policy&gt;</text>
-          <text x="262" y="124" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#991b1b">camera=(), usb=(), geo=()</text>
-
-          <line x1="476" y1="86" x2="512" y2="86" stroke="#1d4ed8" stroke-width="1.75" marker-end="url(#arrow-accent)"></line>
-
-          <!-- Step 3 -->
-          <rect x="516" y="34" width="206" height="104" rx="6" fill="#ffffff" stroke="#cfc8b8" stroke-width="1.5"></rect>
-          <text x="530" y="56" font-family="JetBrains Mono, monospace" font-size="11" fill="#1d4ed8" font-weight="600">3. TRACE CORRELATOR</text>
-          <text x="530" y="78" font-family="Inter, sans-serif" font-size="13" fill="#161614" font-weight="600">ReportingObserver + Link</text>
-          <text x="530" y="98" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#57534e">report.toJSON() -&gt; postMessage</text>
-          <text x="530" y="116" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#57534e">correlateViolationsToStep()</text>
-
-          <line x1="722" y1="86" x2="758" y2="86" stroke="#1d4ed8" stroke-width="1.75" marker-end="url(#arrow-accent)"></line>
-
-          <!-- Step 4 -->
-          <rect x="762" y="34" width="176" height="104" rx="6" fill="#18181b" stroke="#18181b" stroke-width="1.5"></rect>
-          <text x="776" y="56" font-family="JetBrains Mono, monospace" font-size="11" fill="#93c5fd" font-weight="600">4. OPFS REPLAY LOG</text>
-          <text x="776" y="78" font-family="Inter, sans-serif" font-size="13" fill="#f4f4f5" font-weight="600">perm-journal.jsonl</text>
-          <text x="776" y="98" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#d4d4d8">serializeJsonl(entries)</text>
-          <text x="776" y="116" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#86efac">parseJsonl() + disk diff</text>
-
-          <!-- Reporting-Endpoints return path -->
-          <path d="M 362 148 L 362 184 L 512 184" fill="none" stroke="#57534e" stroke-width="1.25" stroke-dasharray="4 3" marker-end="url(#arrow-muted)"></path>
-          <rect x="516" y="164" width="422" height="40" rx="5" fill="#ffffff" stroke="#e4dfd3"></rect>
-          <text x="530" y="188" font-family="JetBrains Mono, monospace" font-size="11" fill="#57534e">Reporting-Endpoints: perm-endpoint -&gt; POST /api/report-noop (204 No Content)</text>
-        </svg>
-        <figcaption>
-          Figure 1: Synchronous permission state probing, HTTP <code>Permissions-Policy</code> header enforcement inside
-          the child iframe, <code>ReportingObserver</code> event serialization, and OPFS JSONL persistence.
-        </figcaption>
-      </figure>
-    </section>
 
     <section aria-labelledby="try-heading" class="section-block">
       <div class="section-head">
@@ -330,9 +88,9 @@ const posture = summarizePolicyPosture(permissionStates, entries);</code></pre>
             <h3>Scan Live Browser Matrix</h3>
           </div>
           <p>
-            Run a non-prompting <code>navigator.permissions.query()</code> scan across all 6 capabilities
+            Run a non-prompting <code>navigator.permissions.query()</code> scan across 6 capabilities
             (<code>camera</code>, <code>microphone</code>, <code>geolocation</code>, <code>notifications</code>,
-            <code>clipboard-read</code>, <code>persistent-storage</code>).
+            <code>clipboard-read</code>, <code>persistent-storage</code>) and attach live <code>onchange</code> listeners.
           </p>
           <button type="button" id="btn-scan-permissions" class="btn btn-primary">Scan Permissions Matrix</button>
         </article>
@@ -340,11 +98,11 @@ const posture = summarizePolicyPosture(permissionStates, entries);</code></pre>
         <article class="try-card">
           <div class="try-step-head">
             <span class="try-num">2</span>
-            <h3>Replay Mocked Tool Script</h3>
+            <h3>Replay Tool Sequence</h3>
           </div>
           <p>
             Dispatch a 4-step tool sequence (camera, microphone, geolocation, WebUSB) inside the
-            <code>/probe/restricted-policy</code> iframe and correlate real <code>ReportingObserver</code> denials.
+            <code>/probe/restricted-policy</code> iframe and compare real <code>ReportingObserver</code> violations against silent denials.
           </p>
           <button type="button" id="btn-run-replay" class="btn btn-primary">Replay Tool Script in Iframe</button>
         </article>
@@ -356,7 +114,7 @@ const posture = summarizePolicyPosture(permissionStates, entries);</code></pre>
           </div>
           <p>
             Write <code>perm-journal.jsonl</code> to the Origin Private File System (or memory fallback), parse it back
-            via <code>parseJsonl()</code>, and inspect the live disk diff.
+            via <code>parseJsonl()</code>, and inspect the line-by-line disk diff.
           </p>
           <button type="button" id="btn-persist-opfs" class="btn btn-primary">Persist &amp; Diff OPFS JSONL</button>
         </article>
@@ -382,6 +140,10 @@ const posture = summarizePolicyPosture(permissionStates, entries);</code></pre>
           <div class="kpi-chip">
             <span class="kpi-label">Violations Linked</span>
             <strong id="kpi-violations" class="kpi-value">0</strong>
+          </div>
+          <div class="kpi-chip">
+            <span class="kpi-label">Reporting Gaps</span>
+            <strong id="kpi-gaps" class="kpi-value">0</strong>
           </div>
           <div class="kpi-chip">
             <span class="kpi-label">OPFS Store</span>
@@ -484,13 +246,13 @@ const posture = summarizePolicyPosture(permissionStates, entries);</code></pre>
           </summary>
           <div class="wire-body">
             <div class="wire-subgrid">
-              <div>
+              <div class="wire-pane">
                 <p class="code-label">Live In-Memory JSONL Stream (<code>serializeJsonl(entries)</code>)</p>
-                <pre id="jsonl-view" class="code-view" tabindex="0"><code id="jsonl-code"># Empty journal. Scan permissions or replay tool script to emit JSONL records.</code></pre>
+                <pre id="jsonl-view" class="code-view" tabindex="0"><code id="jsonl-code"># Empty journal. Scan permissions or replay tool sequence to emit JSONL records.</code></pre>
               </div>
-              <div>
+              <div class="wire-pane">
                 <p class="code-label">OPFS Persisted File vs In-Memory Diff (<code>perm-journal.jsonl</code>)</p>
-                <pre id="diff-view" class="code-view" tabindex="0"><code id="diff-code"># Persist to OPFS (Thing 3) to inspect byte-accurate disk vs memory line diff.</code></pre>
+                <pre id="diff-view" class="code-view" tabindex="0"><code id="diff-code"># Persist to OPFS (Step 3) to inspect line-by-line disk vs memory diff.</code></pre>
               </div>
             </div>
           </div>
@@ -503,13 +265,13 @@ const posture = summarizePolicyPosture(permissionStates, entries);</code></pre>
           </summary>
           <div class="wire-body">
             <div class="wire-subgrid">
-              <div>
+              <div class="wire-pane">
                 <p class="code-label">Measured HTTP Response Headers</p>
-                <pre id="headers-view" class="code-view" tabindex="0"><code id="headers-code">Fetching live headers from / and /probe/restricted-policy...</code></pre>
+                <pre id="headers-view" class="code-view" tabindex="0"><code id="headers-code" data-lang="wire">Fetching live headers from / and /probe/restricted-policy...</code></pre>
               </div>
-              <div>
+              <div class="wire-pane">
                 <p class="code-label">Raw Serialized <code>ReportingObserver</code> Events (<code>report.toJSON()</code>)</p>
-                <pre id="reports-view" class="code-view" tabindex="0"><code id="reports-code">[]</code></pre>
+                <pre id="reports-view" class="code-view" tabindex="0"><code id="reports-code" data-lang="json">[]</code></pre>
               </div>
             </div>
           </div>
@@ -521,9 +283,261 @@ const posture = summarizePolicyPosture(permissionStates, entries);</code></pre>
             <span id="posture-json-meta" class="summary-meta">unscanned</span>
           </summary>
           <div class="wire-body">
-            <pre id="posture-view" class="code-view" tabindex="0"><code id="posture-code">{}</code></pre>
+            <pre id="posture-view" class="code-view" tabindex="0"><code id="posture-code" data-lang="json">{}</code></pre>
           </div>
         </details>
+      </div>
+    </section>
+
+    <section id="architecture" aria-labelledby="concepts-heading" class="section-block">
+      <div class="section-head">
+        <h2 id="concepts-heading">Architecture &amp; Runtime Boundary</h2>
+        <button type="button" class="btn btn-subtle btn-sm" popovertarget="header-spec-popover">Inspect Header Contract</button>
+      </div>
+
+      <div id="header-spec-popover" popover="auto" class="spec-popover">
+        <p class="popover-title">HTTP Boundary Headers Served by Worker</p>
+        <dl class="spec-dl">
+          <dt><code>GET /</code></dt>
+          <dd><code>Content-Security-Policy: ... frame-ancestors 'self' https://aifoc.us https://*.aifoc.us http://localhost:* http://127.0.0.1:*; frame-src 'self';</code></dd>
+          <dt><code>GET /probe/restricted-policy</code></dt>
+          <dd><code>Permissions-Policy: camera=(), microphone=(), geolocation=(), usb=(), payment=()</code></dd>
+          <dt><code>Reporting-Endpoints</code></dt>
+          <dd><code>perm-endpoint="&lt;origin&gt;/api/report-noop"</code></dd>
+          <dt><code>POST /api/report-noop</code></dt>
+          <dd>Accepts browser <code>application/reports+json</code> batches and responds <code>204 No Content</code>.</dd>
+        </dl>
+      </div>
+
+      <div class="concept-grid">
+        <article class="concept-card">
+          <span class="card-index">1. The Problem</span>
+          <h3>Unattributed Capability Failures</h3>
+          <p>
+            Automated scripts, extensions, and embedded tool frames invoke media, geolocation, clipboard, or WebUSB APIs
+            across document boundaries. When an HTTP <code>Permissions-Policy</code> header or browser permission blocks a
+            call, standard exceptions do not link the violation report back to the tool step ID and frame origin that
+            initiated it.
+          </p>
+        </article>
+        <article class="concept-card">
+          <span class="card-index">2. The Goal</span>
+          <h3>Deterministic Policy Replay &amp; Audit</h3>
+          <p>
+            Produce a verifiable capability trace before and during tool execution: query non-prompting
+            <code>navigator.permissions.query()</code> states, test header-enforced isolation in
+            <code>/probe/restricted-policy</code>, flag silent denials lacking a violation report, and bind every
+            enforcement event to a structured JSONL audit log.
+          </p>
+        </article>
+        <article class="concept-card">
+          <span class="card-index">3. How It Works</span>
+          <h3>Cross-Frame Trace Correlation</h3>
+          <p>
+            The probe iframe registers a <code>ReportingObserver</code>, serializes violation reports with
+            <code>.toJSON()</code> to avoid <code>DataCloneError</code>, and forwards payloads over
+            <code>postMessage</code>. <code>correlateViolationsToStep()</code> matches directive, origin, and
+            timestamp delta to each tool step before writing <code>perm-journal.jsonl</code> to OPFS.
+          </p>
+        </article>
+      </div>
+
+      <figure class="diagram-figure">
+        <svg class="arch-svg" viewBox="0 0 960 225" width="960" height="225" role="img" aria-labelledby="arch-title arch-desc">
+          <title id="arch-title">Permission Replay Debugger Runtime Architecture</title>
+          <desc id="arch-desc">Flow from Tool Step to Permission Check and Permissions-Policy Frame, through ReportingObserver and Correlator, into the OPFS JSONL Replay Log, with side delivery to /api/report-noop.</desc>
+          <defs>
+            <marker id="arrow-accent" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#1d4ed8"></path>
+            </marker>
+            <marker id="arrow-muted" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#57534e"></path>
+            </marker>
+          </defs>
+
+          <rect x="1" y="1" width="958" height="223" rx="8" fill="#faf8f4" stroke="#e4dfd3"></rect>
+
+          <!-- Step 1 -->
+          <rect x="22" y="34" width="186" height="104" rx="6" fill="#ffffff" stroke="#cfc8b8" stroke-width="1.5"></rect>
+          <text x="36" y="56" font-family="JetBrains Mono, monospace" font-size="11" fill="#1d4ed8" font-weight="600">1. TOOL CALL STEP</text>
+          <text x="36" y="78" font-family="Inter, sans-serif" font-size="13" fill="#161614" font-weight="600">Tool Script / Step ID</text>
+          <text x="36" y="98" font-family="JetBrains Mono, monospace" font-size="11" fill="#57534e">step-01..04 + toolName</text>
+          <text x="36" y="116" font-family="JetBrains Mono, monospace" font-size="11" fill="#57534e">origin + ts (ISO-8601)</text>
+
+          <line x1="208" y1="86" x2="244" y2="86" stroke="#1d4ed8" stroke-width="1.75" marker-end="url(#arrow-accent)"></line>
+
+          <!-- Step 2 -->
+          <rect x="248" y="24" width="228" height="124" rx="6" fill="#ffffff" stroke="#991b1b" stroke-width="1.5" stroke-dasharray="5 3"></rect>
+          <text x="262" y="46" font-family="JetBrains Mono, monospace" font-size="11" fill="#991b1b" font-weight="600">2. POLICY BOUNDARY</text>
+          <text x="262" y="68" font-family="Inter, sans-serif" font-size="13" fill="#161614" font-weight="600">Permission Check &amp; Frame</text>
+          <text x="262" y="88" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#57534e">navigator.permissions.query()</text>
+          <text x="262" y="106" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#57534e">&lt;iframe /probe/restricted-policy&gt;</text>
+          <text x="262" y="124" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#991b1b">camera=(), usb=(), geo=()</text>
+
+          <line x1="476" y1="86" x2="512" y2="86" stroke="#1d4ed8" stroke-width="1.75" marker-end="url(#arrow-accent)"></line>
+
+          <!-- Step 3 -->
+          <rect x="516" y="34" width="206" height="104" rx="6" fill="#ffffff" stroke="#cfc8b8" stroke-width="1.5"></rect>
+          <text x="530" y="56" font-family="JetBrains Mono, monospace" font-size="11" fill="#1d4ed8" font-weight="600">3. TRACE CORRELATOR</text>
+          <text x="530" y="78" font-family="Inter, sans-serif" font-size="13" fill="#161614" font-weight="600">ReportingObserver + Link</text>
+          <text x="530" y="98" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#57534e">report.toJSON() -&gt; postMessage</text>
+          <text x="530" y="116" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#57534e">correlateViolationsToStep()</text>
+
+          <line x1="722" y1="86" x2="758" y2="86" stroke="#1d4ed8" stroke-width="1.75" marker-end="url(#arrow-accent)"></line>
+
+          <!-- Step 4 -->
+          <rect x="762" y="34" width="176" height="104" rx="6" fill="#18181b" stroke="#18181b" stroke-width="1.5"></rect>
+          <text x="776" y="56" font-family="JetBrains Mono, monospace" font-size="11" fill="#93c5fd" font-weight="600">4. OPFS REPLAY LOG</text>
+          <text x="776" y="78" font-family="Inter, sans-serif" font-size="13" fill="#f4f4f5" font-weight="600">perm-journal.jsonl</text>
+          <text x="776" y="98" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#d4d4d8">serializeJsonl(entries)</text>
+          <text x="776" y="116" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#86efac">parseJsonl() + disk diff</text>
+
+          <!-- Reporting-Endpoints return path -->
+          <path d="M 362 148 L 362 184 L 512 184" fill="none" stroke="#57534e" stroke-width="1.25" stroke-dasharray="4 3" marker-end="url(#arrow-muted)"></path>
+          <rect x="516" y="164" width="422" height="40" rx="5" fill="#ffffff" stroke="#e4dfd3"></rect>
+          <text x="530" y="188" font-family="JetBrains Mono, monospace" font-size="11" fill="#57534e">Reporting-Endpoints: perm-endpoint -&gt; POST /api/report-noop (204 No Content)</text>
+        </svg>
+        <figcaption>
+          Figure 1: Synchronous permission state probing, HTTP <code>Permissions-Policy</code> header enforcement inside
+          the child iframe, <code>ReportingObserver</code> event serialization, and OPFS JSONL persistence.
+        </figcaption>
+      </figure>
+    </section>
+
+    <section id="developer-code" class="dev-blueprint" aria-label="How this lab is set up">
+      <div class="blueprint-header">
+        <span class="blueprint-eyebrow">How This Is Set Up · Implementation &amp; Policy Contract</span>
+        <h2>Code Matching the Live App</h2>
+        <p class="blueprint-intro">Query capability state before invocation with <code>navigator.permissions.query()</code>, isolate sub-frame execution behind HTTP <code>Permissions-Policy</code> headers, capture <code>ReportingObserver</code> violations, and persist correlated traces as OPFS JSONL records (<code>perm-journal.jsonl</code>).</p>
+        <div class="blueprint-files" aria-label="Implementation source files">
+          <span class="blueprint-files-label">Source files:</span>
+          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/permission-replay-debugger/blob/main/public/index.html" target="_blank" rel="noopener noreferrer">public/index.html</a>
+          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/permission-replay-debugger/blob/main/public/lib/perm-journal.js" target="_blank" rel="noopener noreferrer">public/lib/perm-journal.js</a>
+          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/permission-replay-debugger/blob/main/public/probe-client.js" target="_blank" rel="noopener noreferrer">public/probe-client.js</a>
+          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/permission-replay-debugger/blob/main/public/app.js" target="_blank" rel="noopener noreferrer">public/app.js</a>
+          <a class="blueprint-file-link" href="https://github.com/PaulKinlan/permission-replay-debugger/blob/main/src/worker.ts" target="_blank" rel="noopener noreferrer">src/worker.ts</a>
+        </div>
+      </div>
+
+      <div class="blueprint-compare">
+        <div class="blueprint-col">
+          <span class="blueprint-col-label blueprint-label-today">Uninstrumented call (no attribution)</span>
+          <pre class="code-view blueprint-code" tabindex="0"><code data-lang="js">// Direct device calls trigger unlogged prompts or throw opaque errors across frames
+async function captureFrame() {
+  try {
+    // No pre-flight permission query, no frame policy check, and no audit log
+    const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+    return stream.getVideoTracks()[0];
+  } catch (err) {
+    // Cannot separate user denial from HTTP Permissions-Policy enforcement
+    console.warn("Capture failed:", err.name);
+    return null;
+  }
+}</code></pre>
+        </div>
+        <div class="blueprint-col">
+          <span class="blueprint-col-label blueprint-label-future">Instrumented policy boundary &amp; OPFS journal</span>
+          <pre class="code-view blueprint-code" tabindex="0"><code data-lang="js">// public/app.js + public/probe-client.js — query, observe violations, persist OPFS JSONL
+const status = await navigator.permissions.query({ name: "camera" });
+const allowedByFrame = document.permissionsPolicy?.allowsFeature("camera") ?? null;
+
+const observer = new ReportingObserver(
+  (reports) =&gt; reports.forEach((r) =&gt; forwardReport(r.toJSON())),
+  { types: ["permissions-policy-violation", "feature-policy-violation"], buffered: true },
+);
+observer.observe();
+
+// Persist correlated records to Origin Private File System as newline-delimited JSON
+const root = await navigator.storage.getDirectory();
+const handle = await root.getFileHandle("perm-journal.jsonl", { create: true });
+const writable = await handle.createWritable();
+await writable.write(serializeJsonl(correlated.entries));
+await writable.close();</code></pre>
+        </div>
+      </div>
+
+      <details class="blueprint-details blueprint-setup" open>
+        <summary>Complete Page Setup: HTML Markup, Journal Schema &amp; Cross-Frame Wiring</summary>
+        <p class="blueprint-setup-note">End-to-end wiring from the restricted probe <code>&lt;iframe&gt;</code> in <code>public/index.html</code>, the <code>PERMISSION_PROBES</code> matrix and OPFS JSONL record schema in <code>public/lib/perm-journal.js</code>, <code>ReportingObserver</code> forwarding in <code>public/probe-client.js</code> &amp; <code>public/app.js</code>, and <code>Permissions-Policy</code> + <code>Reporting-Endpoints</code> headers in <code>src/worker.ts</code>.</p>
+        <pre class="code-view blueprint-code" tabindex="0"><code data-lang="js">&lt;!-- 1. Page HTML Setup (public/index.html) --&gt;
+&lt;button type="button" id="btn-scan-permissions"&gt;Scan Permissions Matrix&lt;/button&gt;
+&lt;button type="button" id="btn-run-replay"&gt;Replay Tool Script in Iframe&lt;/button&gt;
+&lt;button type="button" id="btn-persist-opfs"&gt;Persist &amp;amp; Diff OPFS JSONL&lt;/button&gt;
+&lt;iframe id="probe-frame" class="probe-iframe" src="/probe/restricted-policy" title="Restricted Permissions-Policy Probe Frame"&gt;&lt;/iframe&gt;
+&lt;script type="module" src="/app.js"&gt;&lt;/script&gt;
+
+// 2. Audited Permission List &amp; OPFS JSONL Entry (public/lib/perm-journal.js)
+export const PERMISSION_PROBES = [
+  { name: "camera", policyDirective: "camera", apiSurface: "navigator.mediaDevices.getUserMedia({ video: true })", iframeProbe: true },
+  { name: "microphone", policyDirective: "microphone", apiSurface: "navigator.mediaDevices.getUserMedia({ audio: true })", iframeProbe: true },
+  { name: "geolocation", policyDirective: "geolocation", apiSurface: "navigator.geolocation.getCurrentPosition()", iframeProbe: true },
+  { name: "notifications", policyDirective: null, apiSurface: "Notification.requestPermission()", iframeProbe: false },
+  { name: "clipboard-read", policyDirective: "clipboard-read", apiSurface: "navigator.clipboard.readText()", iframeProbe: false },
+  { name: "persistent-storage", policyDirective: null, apiSurface: "navigator.storage.persist()", iframeProbe: false },
+];
+const journalEntry = createJournalEntry({
+  step: "tool-01",
+  toolName: "media.capture_video_frame",
+  origin: window.location.origin,
+  permissionName: "camera",
+  state: "policy-blocked",
+  source: "permissions-policy-iframe",
+  detail: 'NotAllowedError: Permissions policy "camera" blocked.',
+  ts: Date.now(),
+  frameUrl: `${window.location.origin}/probe/restricted-policy`,
+  correlationId: "tool-01:camera:req-1",
+});
+
+// 3. Iframe ReportingObserver Forwarding &amp; OPFS Persistence (public/probe-client.js + public/app.js)
+new ReportingObserver(
+  (reports) =&gt; reports.forEach((r) =&gt; window.parent.postMessage({ kind: "probe:violation-report", report: r.toJSON() }, location.origin)),
+  { types: ["permissions-policy-violation", "feature-policy-violation"], buffered: true },
+).observe();
+
+state.correlationResult = correlateViolationsToStep(state.rawEntries, state.reportEvents);
+const root = await navigator.storage.getDirectory();
+const handle = await root.getFileHandle("perm-journal.jsonl", { create: true });
+const writable = await handle.createWritable();
+await writable.write(serializeJsonl(state.correlationResult.entries));
+await writable.close();</code></pre>
+      </details>
+
+      <details class="blueprint-details">
+        <summary>Worker Policy Headers &amp; Deterministic Step Correlation</summary>
+        <pre class="code-view blueprint-code" tabindex="0"><code data-lang="js">// src/worker.ts — HTTP response headers served on GET /probe/restricted-policy:
+//   Permissions-Policy: camera=(), microphone=(), geolocation=(), usb=(), payment=()
+//   Reporting-Endpoints: perm-endpoint="https://&lt;origin&gt;/api/report-noop"
+//   Content-Security-Policy: default-src 'self'; frame-ancestors 'self'; ...
+
+// public/lib/perm-journal.js — correlate violations &amp; count silent reporting gaps
+const entry = createJournalEntry({
+  step: "tool-01",
+  toolName: "media.capture_video_frame",
+  origin: window.location.origin,
+  permissionName: "camera",
+  state: "policy-blocked",
+  source: "permissions-policy-iframe",
+  frameUrl: `${window.location.origin}/probe/restricted-policy`,
+  correlationId,
+});
+const { entries, correlations } = correlateViolationsToStep([entry], reportEvents);
+const posture = summarizePolicyPosture(permissionStates, entries);
+// posture.journalStats.silentPolicyBlocks counts blocked steps with 0 ReportingObserver records</code></pre>
+      </details>
+
+      <div class="blueprint-shifts">
+        <div class="blueprint-shift-card">
+          <span class="blueprint-shift-label">What disappears</span>
+          <p>Uninstrumented <code>getUserMedia</code> and <code>getCurrentPosition</code> calls that trigger surprise prompts or fail silently without attribution across nested iframes.</p>
+        </div>
+        <div class="blueprint-shift-card">
+          <span class="blueprint-shift-label">What becomes explicit</span>
+          <p>Pre-flight <code>PermissionStatus</code> queries, HTTP <code>Permissions-Policy</code> allowlists per frame, <code>ReportingObserver</code> violation records, silent reporting gaps, and reproducible OPFS JSONL audit journals.</p>
+        </div>
+        <div class="blueprint-shift-card">
+          <span class="blueprint-shift-label">Platform gaps remaining</span>
+          <p>Not all capabilities expose <code>navigator.permissions.query()</code> names or <code>document.permissionsPolicy.allowsFeature()</code> uniformly across browsers, some policy blocks omit <code>ReportingObserver</code> entries, and child-frame reports require explicit <code>postMessage</code> forwarding.</p>
+        </div>
       </div>
     </section>
   </main>
@@ -531,12 +545,12 @@ const posture = summarizePolicyPosture(permissionStates, entries);</code></pre>
   <footer class="site-footer">
     <div class="container footer-inner">
       <p>
-        Built as a standalone Cloudflare Workers + Web Platform capability audit tool. Zero inline scripts, zero
+        Standalone Cloudflare Workers + Web Platform capability audit tool. Zero inline scripts, zero
         <code>innerHTML</code>, explicit CSP and <code>Permissions-Policy</code> boundaries.
       </p>
       <p class="footer-links">
         <a href="/probe/restricted-policy">Open /probe/restricted-policy directly</a>
-        <span aria-hidden="true">·</span>
+        <span aria-hidden="true">&middot;</span>
         <a href="/api/policy-meta">Policy metadata JSON</a>
       </p>
     </div>

@@ -7,6 +7,15 @@
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",
-    "run_worker_first": ["/", "/probe/*", "/api/*"]
+    "run_worker_first": [
+      "/",
+      "/index.html",
+      "/styles.css",
+      "/app.js",
+      "/probe-client.js",
+      "/lib/*",
+      "/probe/*",
+      "/api/*"
+    ]
   }
 }

@@ -318,9 +318,54 @@ test("summarizePolicyPosture merges query states and correlated journal violatio
   assert.equal(summary.countsByState.unsupported, 1);
   assert.equal(summary.journalStats.correlatedViolations, 2);
   assert.equal(summary.journalStats.blockedSteps, 2);
+  assert.equal(summary.journalStats.silentPolicyBlocks, 0);
 
   const usbCap = summary.capabilities.find((cap) => cap.name === "usb");
   assert.ok(usbCap);
   assert.equal(usbCap.effectivePosture, "policy-enforced");
   assert.equal(usbCap.violationCount, 1);
+});
+
+test("summarizePolicyPosture tracks silent policy denials lacking ReportingObserver records", () => {
+  const origin = "https://debugger.example";
+  const frameUrl = `${origin}/probe/restricted-policy`;
+  const t0 = Date.UTC(2026, 11, 1, 20, 15, 0, 0);
+
+  const entries = [
+    createJournalEntry({
+      step: "tool-01",
+      toolName: "context.read_geolocation",
+      origin,
+      permissionName: "geolocation",
+      state: "policy-blocked",
+      source: "permissions-policy-iframe",
+      ts: t0,
+      frameUrl,
+    }),
+    createJournalEntry({
+      step: "tool-02",
+      toolName: "media.capture_video_frame",
+      origin,
+      permissionName: "camera",
+      state: "policy-blocked",
+      source: "permissions-policy-iframe",
+      ts: t0 + 50,
+      frameUrl,
+    }),
+  ];
+
+  // Only camera emits a ReportingObserver violation; geolocation is silently blocked
+  const correlated = correlateViolationsToStep(entries, [
+    {
+      type: "permissions-policy-violation",
+      url: frameUrl,
+      ts: t0 + 60,
+      body: { featureId: "camera", disposition: "enforce", message: "blocked" },
+    },
+  ]);
+
+  const summary = summarizePolicyPosture([], correlated.entries);
+  assert.equal(summary.journalStats.blockedSteps, 2);
+  assert.equal(summary.journalStats.correlatedViolations, 1);
+  assert.equal(summary.journalStats.silentPolicyBlocks, 1);
 });

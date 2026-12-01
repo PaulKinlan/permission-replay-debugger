@@ -96,6 +96,16 @@ function applyBaselineSecurityHeaders(headers: Headers): void {
   headers.set("Permissions-Policy", TOP_LEVEL_PERMISSIONS_POLICY);
   headers.set("X-Content-Type-Options", "nosniff");
   headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  headers.delete("X-Frame-Options");
+}
+
+function isNoCacheStaticAsset(pathname: string): boolean {
+  return (
+    pathname === "/styles.css" ||
+    pathname === "/app.js" ||
+    pathname === "/probe-client.js" ||
+    (pathname.startsWith("/lib/") && pathname.endsWith(".js"))
+  );
 }
 
 export default {
@@ -215,7 +225,7 @@ export default {
       const assetResponse = await env.ASSETS.fetch(assetRequest);
       const headers = new Headers(assetResponse.headers);
       headers.set("Content-Type", "text/html; charset=utf-8");
-      headers.set("Cache-Control", "no-store");
+      headers.set("Cache-Control", "no-cache");
       applyBaselineSecurityHeaders(headers);
 
       if (request.method === "HEAD") {
@@ -232,6 +242,27 @@ export default {
       });
     }
 
-    return env.ASSETS.fetch(request);
+    const assetResponse = await env.ASSETS.fetch(request);
+    const headers = new Headers(assetResponse.headers);
+    headers.set("X-Content-Type-Options", "nosniff");
+    headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+    if (isNoCacheStaticAsset(pathname)) {
+      headers.set("Cache-Control", "no-cache");
+    }
+
+    if (request.method === "HEAD") {
+      await assetResponse.body?.cancel();
+      return new Response(null, {
+        status: assetResponse.status,
+        statusText: assetResponse.statusText,
+        headers,
+      });
+    }
+
+    return new Response(assetResponse.body, {
+      status: assetResponse.status,
+      statusText: assetResponse.statusText,
+      headers,
+    });
   },
 } satisfies ExportedHandler<Env>;

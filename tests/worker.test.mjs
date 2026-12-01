@@ -8,49 +8,80 @@ const mockEnv = {
   ASSETS: {
     async fetch(request) {
       const url = new URL(request.url);
-      if (url.pathname === "/index.html") {
-        const html = await fs.readFile(
-          path.resolve(process.cwd(), "public/index.html"),
-          "utf8",
-        );
-        return new Response(html, {
+      const safePath = url.pathname === "/" ? "/index.html" : url.pathname;
+      const filePath = path.resolve(process.cwd(), "public", safePath.replace(/^\/+/, ""));
+      try {
+        const content = await fs.readFile(filePath, "utf8");
+        const contentType = safePath.endsWith(".html")
+          ? "text/html; charset=utf-8"
+          : safePath.endsWith(".css")
+            ? "text/css; charset=utf-8"
+            : safePath.endsWith(".js")
+              ? "application/javascript; charset=utf-8"
+              : "application/octet-stream";
+        return new Response(content, {
           status: 200,
-          headers: { "Content-Type": "text/html; charset=utf-8" },
+          headers: { "Content-Type": contentType },
         });
+      } catch {
+        return new Response("Not Found", { status: 404 });
       }
-      return new Response("Not Found", { status: 404 });
     },
   },
 };
 
-test("GET / returns CSP frame-ancestors, frame-src 'self', and baseline Permissions-Policy", async () => {
-  const res = await worker.fetch(
-    new Request("https://permission-replay-debugger.kinlan-test.workers.dev/"),
-    mockEnv,
-  );
-  assert.equal(res.status, 200);
+test("GET / and /index.html return CSP frame-ancestors, no X-Frame-Options, and Cache-Control: no-cache", async () => {
+  for (const route of ["/", "/index.html"]) {
+    const res = await worker.fetch(
+      new Request(`https://permission-replay-debugger.kinlan-test.workers.dev${route}`),
+      mockEnv,
+    );
+    assert.equal(res.status, 200);
 
-  const csp = res.headers.get("content-security-policy") || "";
-  assert.match(
-    csp,
-    /frame-ancestors 'self' https:\/\/aifoc\.us https:\/\/\*\.aifoc\.us http:\/\/localhost:\* http:\/\/127\.0\.0\.1:\*/,
-  );
-  assert.match(csp, /frame-src 'self'/);
-  assert.ok(res.headers.get("permissions-policy"));
-  assert.equal(res.headers.get("x-content-type-options"), "nosniff");
+    const csp = res.headers.get("content-security-policy") || "";
+    assert.match(
+      csp,
+      /frame-ancestors 'self' https:\/\/aifoc\.us https:\/\/\*\.aifoc\.us http:\/\/localhost:\* http:\/\/127\.0\.0\.1:\*/,
+    );
+    assert.match(csp, /frame-src 'self'/);
+    assert.equal(res.headers.get("x-frame-options"), null);
+    assert.equal(res.headers.get("cache-control"), "no-cache");
+    assert.ok(res.headers.get("permissions-policy"));
+    assert.equal(res.headers.get("x-content-type-options"), "nosniff");
 
-  const body = await res.text();
-  assert.match(body, /concept-grid/);
-  assert.match(body, /3 Things To Try/);
+    const body = await res.text();
+    assert.match(body, /concept-grid/);
+    assert.match(body, /3 Things To Try/);
+  }
 });
 
-test("GET /probe/restricted-policy serves strict Permissions-Policy and Reporting-Endpoints", async () => {
+test("Static assets (/styles.css, /app.js, /probe-client.js, /lib/*.js) return Cache-Control: no-cache", async () => {
+  const assetPaths = [
+    "/styles.css",
+    "/app.js",
+    "/probe-client.js",
+    "/lib/perm-journal.js",
+    "/lib/syntax-highlight.js",
+  ];
+  for (const assetPath of assetPaths) {
+    const res = await worker.fetch(
+      new Request(`https://permission-replay-debugger.kinlan-test.workers.dev${assetPath}`),
+      mockEnv,
+    );
+    assert.equal(res.status, 200, `Expected 200 for ${assetPath}`);
+    assert.equal(res.headers.get("cache-control"), "no-cache", `Expected no-cache on ${assetPath}`);
+    assert.equal(res.headers.get("x-content-type-options"), "nosniff");
+  }
+});
+
+test("GET /probe/restricted-policy serves strict Permissions-Policy, Reporting-Endpoints, and no X-Frame-Options", async () => {
   const origin = "https://permission-replay-debugger.kinlan-test.workers.dev";
   const res = await worker.fetch(
     new Request(`${origin}/probe/restricted-policy`),
     mockEnv,
   );
   assert.equal(res.status, 200);
+  assert.equal(res.headers.get("x-frame-options"), null);
   assert.equal(
     res.headers.get("permissions-policy"),
     "camera=(), microphone=(), geolocation=(), usb=(), payment=()",
@@ -62,6 +93,8 @@ test("GET /probe/restricted-policy serves strict Permissions-Policy and Reportin
   const html = await res.text();
   assert.match(html, /\/probe-client\.js/);
   assert.equal(html.includes("innerHTML"), false);
+  assert.equal(/<script(?![^>]*\bsrc=)[^>]*>/i.test(html), false);
+  assert.equal(/\son[a-z]+\s*=/i.test(html), false);
 });
 
 test("POST /api/report-noop returns 204 No Content and rejects GET with 405", async () => {

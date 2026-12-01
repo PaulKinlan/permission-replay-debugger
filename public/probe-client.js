@@ -5,6 +5,8 @@
  * .toJSON(), and forwards correlated events to the parent debugger via postMessage.
  */
 
+import { highlightElement } from "/lib/syntax-highlight.js";
+
 const DIRECTIVES = ["camera", "microphone", "geolocation", "usb", "payment"];
 const TARGET_ORIGIN = window.location.origin;
 
@@ -19,7 +21,7 @@ function appendLogLine(line) {
     logLines.shift();
   }
   if (logCodeEl) {
-    logCodeEl.textContent = logLines.join("\n");
+    highlightElement(logCodeEl, logLines.join("\n"), "wire");
   }
 }
 
