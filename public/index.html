@@ -40,30 +40,26 @@
 
   <main id="main-content" tabindex="-1" class="container page-main">
     <section class="hero-block">
-      <p class="eyebrow">Browser Capability &amp; Policy Boundary Telemetry</p>
+      <p class="eyebrow">Delegated Authority &middot; Replayable Browser Permission Audits</p>
       <h1>Permission Replay Debugger</h1>
       <p class="lede">
-        Queries live browser permission states without triggering user prompts, executes capability probes inside an HTTP
-        <code>Permissions-Policy</code> restricted iframe (<code>/probe/restricted-policy</code>) in either same-origin
-        or opaque <code>sandbox="allow-scripts"</code> mode, replays recorded traces against edited permission matrices
-        via <code>replayRun()</code>, correlates <code>ReportingObserver</code> violations, and persists JSONL traces in
-        the Origin Private File System (OPFS).
+        When third-party scripts, widgets, or browser extensions try to touch your camera, microphone, location, or USB devices, it is hard to see which step requested access and whether your HTTP rules blocked it. This workbench inspects live <a href="https://developer.mozilla.org/en-US/docs/Web/API/Permissions_API" target="_blank" rel="noopener noreferrer">Permissions API</a> states without triggering popups, runs probes inside an HTTP <a href="https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Permissions-Policy" target="_blank" rel="noopener noreferrer"><code>Permissions-Policy</code></a> iframe, captures browser <a href="https://developer.mozilla.org/en-US/docs/Web/API/ReportingObserver" target="_blank" rel="noopener noreferrer"><code>ReportingObserver</code></a> and <a href="https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Reporting-Endpoints" target="_blank" rel="noopener noreferrer"><code>Reporting-Endpoints</code></a> reports, and saves replayable JSONL logs in the <a href="https://developer.mozilla.org/en-US/docs/Web/API/File_System_API/Origin_private_file_system" target="_blank" rel="noopener noreferrer">Origin Private File System (OPFS)</a>.
       </p>
     </section>
 
-    <section class="why-callout" aria-label="Hypothesis and observable signals">
+    <section class="why-callout" aria-label="Why this matters, what it opens up, and how the tests work">
       <div class="why-callout-grid">
         <div class="why-callout-item">
-          <span class="why-label">Hypothesis</span>
-          <p>Recording <code>navigator.permissions.query()</code>, HTTP <code>Permissions-Policy</code> frame blocks, and <code>ReportingObserver</code> violations into a structured JSONL trace makes unattended permission escalation inspectable before shipping.</p>
+          <span class="why-label">Why this matters</span>
+          <p>Unattended scripts and embedded iframes can probe sensitive hardware APIs silently, and standard JavaScript errors do not separate a user denial from an HTTP policy block or link the violation back to the script step that triggered it.</p>
         </div>
         <div class="why-callout-item">
-          <span class="why-label">Confirm vs. Falsify</span>
-          <p><strong>Confirm:</strong> restricted iframe probes emit <code>ReportingObserver</code> records that correlate cleanly to step IDs in OPFS JSONL. <strong>Falsify:</strong> silent browser denials block calls while emitting zero violation reports (counted under <code>Reporting Gaps</code>).</p>
+          <span class="why-label">What this opens up</span>
+          <p>Teams can record, export, and re-import permission traces as plain <code>.jsonl</code> files, then test tighter <code>Permissions-Policy</code> or Report-Only rules offline before rolling them out—while surfacing silent denials that never emit a browser violation report.</p>
         </div>
         <div class="why-callout-item">
-          <span class="why-label">What to try first</span>
-          <p>Run <strong>Step 1</strong> to query the 6-capability matrix, <strong>Step 2</strong> to replay a 4-step tool sequence inside <code>/probe/restricted-policy</code>, and <strong>Step 3</strong> to write, parse, and diff <code>perm-journal.jsonl</code> in OPFS.</p>
+          <span class="why-label">How the tests work</span>
+          <p>Run the three steps below to scan six browser permissions without popups, fire a 4-step probe inside a restricted iframe to correlate violation reports, and save or diff the <code>perm-journal.jsonl</code> log in local OPFS storage. Then edit the policy matrix to replay old traces against stricter rules.</p>
         </div>
       </div>
     </section>
@@ -88,43 +84,40 @@
         <h2 id="try-heading">3 Things To Try</h2>
         <output id="status-output" class="status-pill" aria-live="polite">Ready. Run step 1, 2, or 3 to collect live traces.</output>
       </div>
+      <p class="section-subtitle">Run these three checks in order to inspect your browser's current permissions, trigger real HTTP policy blocks inside a child iframe, and verify the local audit file.</p>
 
       <div class="try-grid">
         <article class="try-card">
           <div class="try-step-head">
             <span class="try-num">1</span>
-            <h3>Scan Live Browser Matrix</h3>
+            <h3>Scan Current Browser Permissions</h3>
           </div>
           <p>
-            Run a non-prompting <code>navigator.permissions.query()</code> scan across 6 capabilities
-            (<code>camera</code>, <code>microphone</code>, <code>geolocation</code>, <code>notifications</code>,
-            <code>clipboard-read</code>, <code>persistent-storage</code>) and attach live <code>onchange</code> listeners.
+            Reads the current state of 6 browser permissions (<code>camera</code>, <code>microphone</code>, <code>geolocation</code>, <code>notifications</code>, <code>clipboard-read</code>, <code>persistent-storage</code>) without showing any permission popups.
           </p>
-          <button type="button" id="btn-scan-permissions" class="btn btn-primary">Scan Permissions Matrix</button>
+          <button type="button" id="btn-scan-permissions" class="btn btn-primary">Scan 6 Browser Permissions</button>
         </article>
 
         <article class="try-card">
           <div class="try-step-head">
             <span class="try-num">2</span>
-            <h3>Replay Tool Sequence</h3>
+            <h3>Run 4 Blocked Probes Inside Iframe</h3>
           </div>
           <p>
-            Dispatch a 4-step tool sequence (camera, microphone, geolocation, WebUSB) inside the
-            <code>/probe/restricted-policy</code> iframe and compare real <code>ReportingObserver</code> violations against silent denials.
+            Sends camera, microphone, geolocation, and WebUSB requests inside the restricted <code>/probe/restricted-policy</code> iframe to compare captured <code>ReportingObserver</code> violations against silent denials.
           </p>
-          <button type="button" id="btn-run-replay" class="btn btn-primary">Replay Tool Script in Iframe</button>
+          <button type="button" id="btn-run-replay" class="btn btn-primary">Run 4 Blocked Probes in Iframe</button>
         </article>
 
         <article class="try-card">
           <div class="try-step-head">
             <span class="try-num">3</span>
-            <h3>Persist &amp; Diff OPFS Journal</h3>
+            <h3>Save &amp; Diff Local OPFS Audit Log</h3>
           </div>
           <p>
-            Write <code>perm-journal.jsonl</code> to the Origin Private File System (or memory fallback), parse it back
-            via <code>parseJsonl()</code>, and inspect the line-by-line disk diff.
+            Writes <code>perm-journal.jsonl</code> to your browser's private local file system (OPFS), reads it back line by line, and checks that the on-disk trace matches memory.
           </p>
-          <button type="button" id="btn-persist-opfs" class="btn btn-primary">Persist &amp; Diff OPFS JSONL</button>
+          <button type="button" id="btn-persist-opfs" class="btn btn-primary">Save &amp; Verify OPFS Audit File</button>
         </article>
       </div>
     </section>
@@ -159,6 +152,7 @@
           </div>
         </div>
       </div>
+      <p class="panel-subtitle">Combines passive browser permission queries with actual iframe blocks so you can spot which blocked calls emitted a report and which failed silently.</p>
 
       <div class="table-wrap">
         <table class="data-table">
@@ -191,6 +185,7 @@
           <button type="button" id="btn-reload-frame" class="btn btn-subtle btn-sm">Reload Iframe</button>
         </div>
       </div>
+      <p class="panel-subtitle">Toggle iframe sandboxing or parent delegation below, trigger individual hardware probes, and see which step produced each violation report.</p>
 
       <div class="delegation-bar" aria-label="Iframe isolation and delegation controls">
         <div class="delegation-controls">
@@ -267,6 +262,7 @@
           <button type="button" id="btn-reset-policy-strict" class="btn btn-subtle btn-sm">Reset Strict</button>
         </div>
       </div>
+      <p class="panel-subtitle">Change any feature between deny, allow, and report-only—or import a saved <code>.jsonl</code> trace—to preview which steps would flip from allowed to blocked.</p>
 
       <div class="replay-panel">
         <div class="policy-matrix-grid" id="policy-matrix-controls" aria-label="Editable Permissions-Policy matrix">
@@ -375,6 +371,7 @@
           <button type="button" id="btn-clear-journal" class="btn btn-danger-outline btn-sm">Clear Journal</button>
         </div>
       </div>
+      <p class="panel-subtitle">Inspect the raw newline-delimited audit log, live HTTP policy headers, browser violation reports, and server-collected batches stored in SQLite.</p>
 
       <div class="wire-stack">
         <details name="wire" open class="wire-details">
@@ -510,11 +507,11 @@
           <div class="arch-flow">
             <section class="arch-node arch-node-client" aria-label="Tool call step">
               <span class="arch-node-tag">1. Tool Step</span>
-              <h3 class="arch-node-title">Tool Script &amp; Pre-flight Scan</h3>
+              <h3 class="arch-node-title">Script &amp; Passive Permission Scan</h3>
               <code class="arch-code-pill">navigator.permissions.query()</code>
               <ul class="arch-bullets">
-                <li>Assigns <code>step-01..04</code>, <code>toolName</code>, and <code>correlationId</code></li>
-                <li>Toggles <code>sandbox="allow-scripts"</code> and <code>allow</code> delegation</li>
+                <li>Tags each step (<code>step-01..04</code>) with tool name and correlation ID</li>
+                <li>Lets you toggle <code>sandbox="allow-scripts"</code> and parent <code>allow</code> rules</li>
               </ul>
             </section>
 
@@ -526,13 +523,13 @@
             </div>
 
             <section class="arch-node arch-node-broker" aria-label="Policy boundary iframe">
-              <span class="arch-node-tag">2. Policy Boundary</span>
+              <span class="arch-node-tag">2. Restricted Iframe</span>
               <h3 class="arch-node-title">Probe Frame <code class="arch-inline-file">/probe/restricted-policy</code></h3>
               <ol class="arch-steps">
-                <li>Host HTTP <code>Permissions-Policy</code> sets upper bound</li>
-                <li>Child header enforces <code>camera=(), microphone=(), geolocation=(), usb=()</code></li>
-                <li><code>ReportingObserver</code> captures violations via <code>.toJSON()</code></li>
-                <li>Forwards attempt + report events back to parent window</li>
+                <li>Parent HTTP <code>Permissions-Policy</code> sets the maximum allowed features</li>
+                <li>Child header blocks <code>camera</code>, <code>microphone</code>, <code>geolocation</code>, and <code>usb</code></li>
+                <li><code>ReportingObserver</code> captures browser violation reports via <code>.toJSON()</code></li>
+                <li>Forwards both attempt results and violation reports to the parent page</li>
               </ol>
             </section>
 
@@ -716,6 +713,24 @@ const posture = summarizePolicyPosture(permissionStates, entries);
         </div>
       </div>
     </section>
+
+    <details class="glossary-panel">
+      <summary>Key terms &amp; further reading</summary>
+      <dl class="glossary-list">
+        <dt><a href="https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Permissions-Policy" target="_blank" rel="noopener noreferrer">HTTP <code>Permissions-Policy</code></a></dt>
+        <dd>An HTTP response header that lets a page or iframe allow or block sensitive browser APIs (camera, microphone, geolocation, USB) before any script runs.</dd>
+        <dt><a href="https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Reporting-Endpoints" target="_blank" rel="noopener noreferrer"><code>Reporting-Endpoints</code></a></dt>
+        <dd>An HTTP header that tells the browser where to POST structured violation report batches (<code>application/reports+json</code>) asynchronously.</dd>
+        <dt><a href="https://developer.mozilla.org/en-US/docs/Web/API/ReportingObserver" target="_blank" rel="noopener noreferrer"><code>ReportingObserver</code></a></dt>
+        <dd>A browser JavaScript API that listens in-page for policy violations so an app can match blocked calls to the exact step that triggered them.</dd>
+        <dt><a href="https://developer.mozilla.org/en-US/docs/Web/API/Permissions_API" target="_blank" rel="noopener noreferrer">Permissions API (<code>navigator.permissions.query()</code>)</a></dt>
+        <dd>Checks whether a browser permission is currently <code>granted</code>, <code>denied</code>, or <code>prompt</code> without popping up a permission dialog.</dd>
+        <dt><a href="https://developer.mozilla.org/en-US/docs/Web/API/File_System_API/Origin_private_file_system" target="_blank" rel="noopener noreferrer">Origin Private File System (OPFS)</a></dt>
+        <dd>Fast local file storage private to a site's origin, used here to persist and diff newline-delimited JSON (<code>.jsonl</code>) audit traces.</dd>
+        <dt><a href="https://developers.cloudflare.com/durable-objects/" target="_blank" rel="noopener noreferrer">Cloudflare Durable Objects (<code>ReportCollector</code>)</a></dt>
+        <dd>A per-session SQLite-backed edge endpoint that stores browser-delivered violation batches so you can compare server reports against in-page traces.</dd>
+      </dl>
+    </details>
   </main>
 
   <footer class="site-footer">

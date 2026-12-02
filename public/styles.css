@@ -447,7 +447,8 @@ h3 {
   font-size: 0.9rem;
   line-height: 1.3;
   color: var(--ink);
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
+  word-break: normal;
 }
 
 .arch-node-broker .arch-node-title {
@@ -479,7 +480,8 @@ h3 {
   border: 1px solid var(--hairline);
   color: var(--ink);
   min-inline-size: 0;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
+  word-break: normal;
 }
 
 .arch-code-allow {
@@ -509,7 +511,8 @@ h3 {
 .arch-steps li,
 .arch-note,
 .arch-worker-desc {
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
+  word-break: normal;
 }
 
 .arch-note {
@@ -567,7 +570,9 @@ h3 {
   border-radius: 4px;
   font-family: var(--font-mono);
   font-size: 0.72rem;
-  overflow-wrap: anywhere;
+  white-space: nowrap;
+  flex-shrink: 0;
+  overflow-wrap: normal;
 }
 
 .arch-worker-bar {
@@ -614,7 +619,7 @@ h3 {
   }
 }
 
-@container arch-diagram (min-width: 880px) {
+@container arch-diagram (min-width: 960px) {
   .arch-flow {
     grid-template-columns: minmax(175px, 0.9fr) auto minmax(265px, 1.35fr) auto minmax(215px, 1.05fr);
     align-items: stretch;
@@ -772,8 +777,8 @@ h3 {
   margin: 0;
   font-size: 0.82rem;
   color: var(--ink-muted);
-  overflow-wrap: anywhere;
-  word-break: break-word;
+  overflow-wrap: break-word;
+  word-break: normal;
 }
 
 /* 3 Things To Try */
@@ -936,7 +941,8 @@ h3 {
   border: 1px solid var(--hairline-strong);
   border-radius: 8px;
   overflow-x: auto;
-  max-width: 100%;
+  max-inline-size: 100%;
+  -webkit-overflow-scrolling: touch;
   min-width: 0;
 }
 
@@ -970,6 +976,34 @@ h3 {
   letter-spacing: 0.03em;
   color: var(--ink-muted);
   background-color: var(--surface-subtle);
+  white-space: nowrap;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
+.data-table td {
+  overflow-wrap: break-word;
+  word-break: normal;
+  font-variant-numeric: tabular-nums;
+}
+
+.data-table td:first-child,
+.data-table td:has(.badge) {
+  white-space: nowrap;
+}
+
+#replay-diff-tbody td:nth-child(6) {
+  min-inline-size: 16rem;
+  white-space: normal;
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+
+#correlation-tbody td:nth-child(4) {
+  min-inline-size: 14rem;
+  white-space: normal;
+  overflow-wrap: break-word;
+  word-break: normal;
 }
 
 .data-table tbody tr:last-child td {
@@ -998,6 +1032,8 @@ h3 {
   font-weight: 600;
   border: 1px solid transparent;
   white-space: nowrap;
+  flex-shrink: 0;
+  overflow-wrap: normal;
 }
 
 .badge-ok {
@@ -1149,11 +1185,11 @@ pre.code-view {
   line-height: 1.5;
   overflow-x: auto;
   overflow-y: auto;
-  max-width: 100%;
+  max-inline-size: 100%;
   max-height: 360px;
   white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  word-break: break-word;
+  overflow-wrap: break-word;
+  word-break: normal;
 }
 
 .code-view code {
@@ -1197,8 +1233,8 @@ pre.code-view {
   margin-top: 0.2rem;
   font-size: 0.75rem;
   color: var(--ink-muted);
-  overflow-wrap: anywhere;
-  word-break: break-word;
+  overflow-wrap: break-word;
+  word-break: normal;
 }
 
 /* Probe document (/probe/restricted-policy) */
@@ -1240,8 +1276,8 @@ pre.code-view {
   margin: 0.2rem 0;
   font-size: 0.78rem;
   color: var(--ink-muted);
-  overflow-wrap: anywhere;
-  word-break: break-word;
+  overflow-wrap: break-word;
+  word-break: normal;
 }
 
 .probe-heading {
@@ -1642,4 +1678,58 @@ pre.code-view {
   justify-content: space-between;
   gap: 0.5rem;
   margin-bottom: 0.6rem;
+}
+
+.section-subtitle,
+.panel-subtitle {
+  margin: 0.25rem 0 0.85rem;
+  font-size: 0.88rem;
+  line-height: 1.5;
+  color: var(--ink-muted);
+}
+
+.glossary-panel {
+  margin: 1.5rem 0 0.5rem;
+  background: var(--surface);
+  border: 1px solid var(--hairline-strong);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+.glossary-panel > summary {
+  cursor: pointer;
+  padding: 0.8rem 1rem;
+  font-family: var(--font-serif);
+  font-size: 1.08rem;
+  font-weight: 600;
+  background: var(--surface-subtle);
+  color: var(--ink);
+  border-bottom: 1px solid transparent;
+}
+
+.glossary-panel[open] > summary {
+  border-bottom-color: var(--hairline);
+}
+
+.glossary-list {
+  margin: 0;
+  padding: 0.9rem 1.1rem 1.05rem;
+}
+
+.glossary-list dt {
+  font-weight: 600;
+  font-size: 0.92rem;
+  color: var(--ink);
+  margin-top: 0.75rem;
+}
+
+.glossary-list dt:first-child {
+  margin-top: 0;
+}
+
+.glossary-list dd {
+  margin: 0.2rem 0 0;
+  font-size: 0.86rem;
+  line-height: 1.5;
+  color: var(--ink-muted);
 }
