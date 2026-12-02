@@ -4,6 +4,7 @@
 declare namespace Cloudflare {
 	interface Env {
 		ASSETS: Fetcher;
+		REPORT_COLLECTOR: DurableObjectNamespace<import("./src/worker").ReportCollector>;
 	}
 }
 interface Env extends Cloudflare.Env {}

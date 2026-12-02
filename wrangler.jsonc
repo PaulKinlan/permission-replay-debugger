@@ -17,5 +17,19 @@
       "/probe/*",
       "/api/*"
     ]
-  }
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "REPORT_COLLECTOR",
+        "class_name": "ReportCollector"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["ReportCollector"]
+    }
+  ]
 }

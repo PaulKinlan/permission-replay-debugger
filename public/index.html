@@ -262,6 +262,7 @@
         <h2 id="policy-replay-heading">Editable Policy Matrix &amp; Trace Replay (<code>replayRun()</code>)</h2>
         <div class="toolbar-group">
           <button type="button" id="btn-replay-policy" class="btn btn-primary btn-sm">Replay Stored Trace Against Policy</button>
+          <button type="button" id="btn-compare-report-only" class="btn btn-sm">Compare Enforcing vs. Report-Only</button>
           <button type="button" id="btn-apply-live-policy" class="btn btn-sm">Apply Policy to Live Iframe</button>
           <button type="button" id="btn-reset-policy-strict" class="btn btn-subtle btn-sm">Reset Strict</button>
         </div>
@@ -322,6 +323,23 @@
         <div class="replay-summary-row">
           <code id="policy-header-preview" class="mono-pill">Permissions-Policy: camera=(), microphone=(), geolocation=(), usb=(), clipboard-read=(self), payment=()</code>
           <span id="replay-diff-badge" class="badge badge-muted">0 outcome flips</span>
+        </div>
+
+        <div class="jsonl-import-box" aria-label="Import external JSONL trace">
+          <div class="jsonl-import-header">
+            <label for="textarea-import-jsonl" class="jsonl-import-label">Import <code>.jsonl</code> Trace (upload file or paste lines)</label>
+            <div class="toolbar-group">
+              <input type="file" id="input-import-jsonl" class="file-input-sm" accept=".jsonl,.ndjson,.txt" aria-label="Upload .jsonl trace file">
+              <button type="button" id="btn-import-jsonl" class="btn btn-sm">Import .jsonl &amp; Replay</button>
+            </div>
+          </div>
+          <textarea
+            id="textarea-import-jsonl"
+            class="jsonl-import-textarea"
+            rows="3"
+            placeholder='{"step":"tool-01","toolName":"media.capture_video_frame","origin":"https://example.test","permissionName":"camera","state":"policy-blocked","source":"permissions-policy-iframe","ts":1710000000000}'
+          ></textarea>
+          <span id="import-jsonl-status" class="summary-meta">Accepts exported perm-journal.jsonl files or pasted JSONL lines.</span>
         </div>
 
         <div class="table-wrap">
@@ -399,6 +417,23 @@
 
         <details name="wire" class="wire-details">
           <summary class="wire-summary">
+            <span>Server-Collected Reports (<code>GET /api/report/:runId</code> · Durable Object)</span>
+            <span id="server-report-count" class="summary-meta">0 server reports</span>
+          </summary>
+          <div class="wire-body">
+            <div class="server-reports-bar">
+              <span class="summary-meta">Active endpoint: <code id="server-run-id-label">/api/report/default-session</code></span>
+              <div class="toolbar-group">
+                <button type="button" id="btn-refresh-server-reports" class="btn btn-sm">Refresh Server Reports</button>
+                <button type="button" id="btn-clear-server-reports" class="btn btn-danger-outline btn-sm">Clear Server Reports</button>
+              </div>
+            </div>
+            <pre id="server-reports-view" class="code-view" tabindex="0"><code id="server-reports-code" data-lang="json">[]</code></pre>
+          </div>
+        </details>
+
+        <details name="wire" class="wire-details">
+          <summary class="wire-summary">
             <span>Correlated Trace &amp; Posture Summary JSON (<code>correlateViolationsToStep()</code> + <code>summarizePolicyPosture()</code>)</span>
             <span id="posture-json-meta" class="summary-meta">unscanned</span>
           </summary>
@@ -425,9 +460,9 @@
           <dt><code>Probe CSP frame-ancestors</code></dt>
           <dd><code>frame-ancestors 'self' https://aifoc.us https://*.aifoc.us http://localhost:* http://127.0.0.1:*</code> (required for nested embedding inside aifoc.us)</dd>
           <dt><code>Reporting-Endpoints</code></dt>
-          <dd><code>default="&lt;origin&gt;/api/report-noop", perm-endpoint="&lt;origin&gt;/api/report-noop"</code></dd>
-          <dt><code>POST /api/report-noop</code></dt>
-          <dd>Accepts browser <code>application/reports+json</code> batches and responds <code>204 No Content</code>.</dd>
+          <dd><code>default="&lt;origin&gt;/api/report/&lt;runId&gt;"</code> (backed by SQLite Durable Object <code>ReportCollector</code>)</dd>
+          <dt><code>POST / GET / DELETE /api/report/:runId</code></dt>
+          <dd>Stores browser <code>application/reports+json</code> batches (204 No Content), lists stored reports as JSON, or clears the session log.</dd>
         </dl>
       </div>
 
@@ -535,7 +570,7 @@
             <span class="arch-worker-badge">HTTP Headers &amp; Reporting Sink</span>
           </div>
           <p class="arch-worker-desc">
-            Emits matching <code>frame-ancestors</code> CSP on <code>/</code> and <code>/probe/restricted-policy</code>, configurable <code>Permissions-Policy</code> / <code>Permissions-Policy-Report-Only</code> headers, and <code>Reporting-Endpoints: default="&lt;origin&gt;/api/report-noop"</code> (204 No Content).
+            Emits matching <code>frame-ancestors</code> CSP on <code>/</code> and <code>/probe/restricted-policy</code>, configurable <code>Permissions-Policy</code> / <code>Permissions-Policy-Report-Only</code> headers, and <code>Reporting-Endpoints: default="&lt;origin&gt;/api/report/&lt;runId&gt;"</code> stored in the <code>ReportCollector</code> SQLite Durable Object.
           </p>
         </section>
 
@@ -645,10 +680,10 @@ await writable.close();</code></pre>
 
       <details class="blueprint-details">
         <summary>Worker Policy Headers &amp; Deterministic Step Correlation</summary>
-        <pre class="code-view blueprint-code" tabindex="0"><code data-lang="js">// src/worker.ts — HTTP response headers served on GET /probe/restricted-policy:
+        <pre class="code-view blueprint-code" tabindex="0"><code data-lang="js">// src/worker-routes.ts — HTTP response headers served on GET /probe/restricted-policy?runId=...:
 //   Permissions-Policy: camera=(), microphone=(), geolocation=(), usb=(), payment=()
-//   Reporting-Endpoints: perm-endpoint="https://&lt;origin&gt;/api/report-noop"
-//   Content-Security-Policy: default-src 'self'; frame-ancestors 'self'; ...
+//   Reporting-Endpoints: default="https://&lt;origin&gt;/api/report/&lt;runId&gt;"
+//   Content-Security-Policy: default-src 'self'; frame-ancestors 'self' https://aifoc.us ...;
 
 // public/lib/perm-journal.js — correlate violations &amp; count silent reporting gaps
 const entry = createJournalEntry({

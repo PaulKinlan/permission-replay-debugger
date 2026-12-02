@@ -52,7 +52,22 @@ const SCRIPTED_REPLAY_STEPS = [
  * @typedef {{ resolve: (value: any) => void, reject: (reason?: any) => void, timer: number }} PendingRequest
  */
 
+function createSessionRunId() {
+  const bytes = new Uint8Array(4);
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  return `run-${Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")}`;
+}
+
+const sessionRunId = createSessionRunId();
+
 const state = {
+  runId: sessionRunId,
   permissionStates: PERMISSION_PROBES.map((probe) => ({
     name: /** @type {string} */ (probe.name),
     state: "unscanned",
@@ -63,7 +78,7 @@ const state = {
   frameReady: false,
   sandboxedFrame: false,
   allowAttrEnabled: true,
-  liveProbePath: "/probe/restricted-policy",
+  liveProbePath: `/probe/restricted-policy?runId=${sessionRunId}`,
   /** @type {Record<string, "deny" | "self" | "report-only">} */
   policyMatrix: { ...DEFAULT_POLICY_MATRIX },
   /** @type {ReturnType<typeof replayRun> | null} */
@@ -74,6 +89,8 @@ const state = {
   rawEntries: [],
   /** @type {Array<Record<string, any>>} */
   reportEvents: [],
+  /** @type {Array<Record<string, any>>} */
+  serverReports: [],
   correlationResult: correlateViolationsToStep([], []),
   opfsAvailable: false,
   opfsMode: "checking",
@@ -106,8 +123,18 @@ const els = {
   replayDiffBadge: document.getElementById("replay-diff-badge"),
   replayDiffTbody: document.getElementById("replay-diff-tbody"),
   btnReplayPolicy: document.getElementById("btn-replay-policy"),
+  btnCompareReportOnly: document.getElementById("btn-compare-report-only"),
   btnApplyLivePolicy: document.getElementById("btn-apply-live-policy"),
   btnResetPolicyStrict: document.getElementById("btn-reset-policy-strict"),
+  inputImportJsonl: /** @type {HTMLInputElement | null} */ (document.getElementById("input-import-jsonl")),
+  textareaImportJsonl: /** @type {HTMLTextAreaElement | null} */ (document.getElementById("textarea-import-jsonl")),
+  btnImportJsonl: document.getElementById("btn-import-jsonl"),
+  importJsonlStatus: document.getElementById("import-jsonl-status"),
+  serverReportCount: document.getElementById("server-report-count"),
+  serverRunIdLabel: document.getElementById("server-run-id-label"),
+  serverReportsCode: document.getElementById("server-reports-code"),
+  btnRefreshServerReports: document.getElementById("btn-refresh-server-reports"),
+  btnClearServerReports: document.getElementById("btn-clear-server-reports"),
   journalLineCount: document.getElementById("journal-line-count"),
   jsonlCode: document.getElementById("jsonl-code"),
   diffCode: document.getElementById("diff-code"),
@@ -523,6 +550,19 @@ function renderWireInspector(posture) {
       "json",
     );
   }
+  if (els.serverReportsCode) {
+    highlightElement(
+      els.serverReportsCode,
+      JSON.stringify(state.serverReports, null, 2),
+      "json",
+    );
+  }
+  if (els.serverReportCount) {
+    els.serverReportCount.textContent = `${state.serverReports.length} server report${state.serverReports.length === 1 ? "" : "s"}`;
+  }
+  if (els.serverRunIdLabel) {
+    els.serverRunIdLabel.textContent = `/api/report/${state.runId}`;
+  }
   if (els.postureCode) {
     highlightElement(
       els.postureCode,
@@ -770,6 +810,9 @@ async function runScriptedToolReplay() {
     setStatus(
       `Replay complete: ${SCRIPTED_REPLAY_STEPS.length} steps recorded, ${state.correlationResult.summary.matchedCount} ReportingObserver violations correlated.`,
     );
+    window.setTimeout(() => {
+      void refreshServerReports({ silent: true });
+    }, 450);
   } finally {
     if (els.btnRunReplay) {
       els.btnRunReplay.removeAttribute("disabled");
@@ -981,14 +1024,165 @@ function buildProbePathFromMatrix() {
     if (rule === "self") allow.push(cap);
     else if (rule === "report-only") reportOnly.push(cap);
   }
-  if (allow.length === 0 && reportOnly.length === 0) {
-    return "/probe/restricted-policy";
-  }
   const params = new URLSearchParams();
+  params.set("runId", state.runId);
+  if (allow.length === 0 && reportOnly.length === 0) {
+    return `/probe/restricted-policy?${params.toString()}`;
+  }
   params.set("policy", "custom");
   if (allow.length > 0) params.set("allow", allow.join(","));
   if (reportOnly.length > 0) params.set("reportOnly", reportOnly.join(","));
   return `/probe/restricted-policy?${params.toString()}`;
+}
+
+/**
+ * @param {string} rawText
+ * @param {string} [sourceLabel]
+ */
+function importJsonlTrace(rawText, sourceLabel = "pasted text") {
+  const trimmed = rawText.trim();
+  if (!trimmed) {
+    if (els.importJsonlStatus) {
+      els.importJsonlStatus.textContent = "Paste JSONL lines or upload a .jsonl file first.";
+    }
+    setStatus("No JSONL content supplied for import.");
+    return;
+  }
+
+  try {
+    const parsedEntries = parseJsonl(trimmed);
+    if (parsedEntries.length === 0) {
+      if (els.importJsonlStatus) {
+        els.importJsonlStatus.textContent = "No valid JSONL entries found.";
+      }
+      setStatus("Imported JSONL contained 0 records.");
+      return;
+    }
+
+    state.rawEntries = parsedEntries.map((entry) =>
+      createJournalEntry({
+        id: entry.id,
+        step: entry.step,
+        toolName: entry.toolName,
+        origin: entry.origin,
+        permissionName: entry.permissionName,
+        state: entry.state,
+        source: entry.source,
+        detail: entry.detail,
+        ts: entry.ts,
+        frameUrl: entry.frameUrl,
+        correlationId: entry.correlationId,
+      }),
+    );
+
+    const extractedReports = [];
+    for (const entry of parsedEntries) {
+      const entryAny = /** @type {{ violations?: Array<Record<string, any>> }} */ (entry);
+      if (Array.isArray(entryAny.violations)) {
+        for (const v of entryAny.violations) {
+          extractedReports.push({
+            type: v.reportType ?? "permissions-policy-violation",
+            url: v.frameUrl ?? entry.frameUrl ?? entry.origin,
+            ts: v.reportTs ?? entry.ts,
+            correlationId: entry.correlationId ?? null,
+            step: entry.step,
+            body: {
+              featureId: v.featureId,
+              disposition: v.disposition,
+              message: v.message,
+              sourceFile: v.sourceFile,
+              lineNumber: v.lineNumber,
+              columnNumber: v.columnNumber,
+            },
+          });
+        }
+      }
+    }
+    state.reportEvents = extractedReports;
+    state.stepCounter = Math.max(state.stepCounter, parsedEntries.length);
+
+    recomputeAndRender();
+    executePolicyReplay();
+    if (els.importJsonlStatus) {
+      els.importJsonlStatus.textContent = `Imported ${parsedEntries.length} record(s) from ${sourceLabel} and replayed against active policy matrix.`;
+    }
+    setStatus(
+      `Imported ${parsedEntries.length} JSONL record(s) from ${sourceLabel} and re-evaluated with replayRun().`,
+    );
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    if (els.importJsonlStatus) {
+      els.importJsonlStatus.textContent = `Import failed: ${msg}`;
+    }
+    setStatus(`JSONL import error: ${msg}`);
+  }
+}
+
+function compareEnforcingVsReportOnly() {
+  for (const cap of ["camera", "microphone", "geolocation", "usb", "payment"]) {
+    state.policyMatrix[cap] = "report-only";
+  }
+  for (const selectEl of document.querySelectorAll("select[data-policy-cap]")) {
+    const cap = selectEl.getAttribute("data-policy-cap");
+    if (cap && cap in state.policyMatrix) {
+      /** @type {HTMLSelectElement} */ (selectEl).value = state.policyMatrix[cap];
+    }
+  }
+  executePolicyReplay();
+  state.liveProbePath = `/probe/restricted-policy?policy=report-only&runId=${encodeURIComponent(state.runId)}`;
+  reloadProbeFrameWithSettings();
+  setStatus(
+    "Switched to Permissions-Policy-Report-Only: replayed trace diff above and loaded report-only live iframe.",
+  );
+}
+
+/**
+ * @param {{ silent?: boolean }} [options]
+ */
+async function refreshServerReports(options = {}) {
+  try {
+    const res = await fetch(`/api/report/${encodeURIComponent(state.runId)}`, {
+      cache: "no-store",
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    const payload = /** @type {{ count?: number, reports?: Array<Record<string, any>> }} */ (await res.json());
+    state.serverReports = Array.isArray(payload.reports) ? payload.reports : [];
+    renderWireInspector(
+      summarizePolicyPosture(state.permissionStates, state.correlationResult.entries),
+    );
+    if (!options.silent) {
+      setStatus(
+        `Fetched ${state.serverReports.length} server-collected report(s) from /api/report/${state.runId}.`,
+      );
+    }
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    if (!options.silent) {
+      setStatus(`Failed to load server reports: ${msg}`);
+    }
+  }
+}
+
+async function clearServerReports() {
+  try {
+    const res = await fetch(`/api/report/${encodeURIComponent(state.runId)}`, {
+      method: "DELETE",
+      cache: "no-store",
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    state.serverReports = [];
+    renderWireInspector(
+      summarizePolicyPosture(state.permissionStates, state.correlationResult.entries),
+    );
+    setStatus(`Cleared server-collected reports for /api/report/${state.runId}.`);
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    setStatus(`Failed to clear server reports: ${msg}`);
+  }
 }
 
 function renderPolicyHeaderPreview() {
@@ -1238,6 +1432,32 @@ els.btnReplayPolicy?.addEventListener("click", () => {
   executePolicyReplay();
 });
 
+els.btnCompareReportOnly?.addEventListener("click", () => {
+  compareEnforcingVsReportOnly();
+});
+
+els.btnImportJsonl?.addEventListener("click", () => {
+  importJsonlTrace(els.textareaImportJsonl?.value ?? "", "textarea");
+});
+
+els.inputImportJsonl?.addEventListener("change", async () => {
+  const file = els.inputImportJsonl?.files?.[0];
+  if (!file) return;
+  const text = await file.text();
+  if (els.textareaImportJsonl) {
+    els.textareaImportJsonl.value = text;
+  }
+  importJsonlTrace(text, file.name);
+});
+
+els.btnRefreshServerReports?.addEventListener("click", () => {
+  void refreshServerReports();
+});
+
+els.btnClearServerReports?.addEventListener("click", () => {
+  void clearServerReports();
+});
+
 els.btnApplyLivePolicy?.addEventListener("click", () => {
   state.liveProbePath = buildProbePathFromMatrix();
   reloadProbeFrameWithSettings();
@@ -1252,7 +1472,7 @@ els.btnResetPolicyStrict?.addEventListener("click", () => {
       /** @type {HTMLSelectElement} */ (selectEl).value = state.policyMatrix[cap];
     }
   }
-  state.liveProbePath = "/probe/restricted-policy";
+  state.liveProbePath = `/probe/restricted-policy?runId=${encodeURIComponent(state.runId)}`;
   renderPolicyHeaderPreview();
   reloadProbeFrameWithSettings();
   setStatus("Reset policy matrix and live probe iframe to strict defaults.");
@@ -1305,5 +1525,6 @@ for (const codeEl of document.querySelectorAll("pre.blueprint-code code")) {
 }
 
 recomputeAndRender();
+reloadProbeFrameWithSettings();
 void initOpfsStore();
-void inspectLiveWireHeaders();
+void refreshServerReports({ silent: true });
