@@ -4,6 +4,9 @@ const TOP_LEVEL_PERMISSIONS_POLICY =
 const RESTRICTED_FRAME_PERMISSIONS_POLICY =
   "camera=(), microphone=(), geolocation=(), usb=(), payment=()";
 
+const FRAME_ANCESTORS =
+  "frame-ancestors 'self' https://aifoc.us https://*.aifoc.us http://localhost:* http://127.0.0.1:*";
+
 const TOP_LEVEL_CSP = [
   "default-src 'self'",
   "script-src 'self'",
@@ -12,7 +15,7 @@ const TOP_LEVEL_CSP = [
   "img-src 'self' data:",
   "connect-src 'self'",
   "frame-src 'self'",
-  "frame-ancestors 'self' https://aifoc.us https://*.aifoc.us http://localhost:* http://127.0.0.1:*",
+  FRAME_ANCESTORS,
   "base-uri 'self'",
   "object-src 'none'",
 ].join("; ");
@@ -24,12 +27,79 @@ const PROBE_FRAME_CSP = [
   "font-src 'self' https://fonts.gstatic.com",
   "img-src 'self' data:",
   "connect-src 'self'",
-  "frame-ancestors 'self'",
+  FRAME_ANCESTORS,
   "base-uri 'self'",
   "object-src 'none'",
 ].join("; ");
 
-function buildRestrictedProbeHtml(origin: string, reportingHeader: string): string {
+const POLICY_DIRECTIVES = [
+  "camera",
+  "microphone",
+  "geolocation",
+  "usb",
+  "payment",
+] as const;
+
+function resolveProbePolicyHeaders(searchParams: URLSearchParams): {
+  mode: string;
+  enforcedPolicy: string;
+  reportOnlyPolicy: string | null;
+} {
+  const mode = (searchParams.get("policy") || "strict").trim().toLowerCase();
+  if (mode === "report-only") {
+    return {
+      mode: "report-only",
+      enforcedPolicy: POLICY_DIRECTIVES.map((d) => `${d}=(self)`).join(", "),
+      reportOnlyPolicy: RESTRICTED_FRAME_PERMISSIONS_POLICY,
+    };
+  }
+  if (mode === "camera-only") {
+    return {
+      mode: "camera-only",
+      enforcedPolicy: POLICY_DIRECTIVES.map((d) => (d === "camera" ? `${d}=(self)` : `${d}=()`)).join(", "),
+      reportOnlyPolicy: null,
+    };
+  }
+  if (mode === "custom") {
+    const allowSet = new Set(
+      (searchParams.get("allow") || "")
+        .split(",")
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean),
+    );
+    const reportOnlySet = new Set(
+      (searchParams.get("reportOnly") || "")
+        .split(",")
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean),
+    );
+    const enforced = POLICY_DIRECTIVES.map((d) =>
+      allowSet.has(d) || reportOnlySet.has(d) ? `${d}=(self)` : `${d}=()`,
+    ).join(", ");
+    const reportOnlyList = POLICY_DIRECTIVES.filter((d) => reportOnlySet.has(d)).map((d) => `${d}=()`);
+    return {
+      mode: "custom",
+      enforcedPolicy: enforced,
+      reportOnlyPolicy: reportOnlyList.length > 0 ? reportOnlyList.join(", ") : null,
+    };
+  }
+  return {
+    mode: "strict",
+    enforcedPolicy: RESTRICTED_FRAME_PERMISSIONS_POLICY,
+    reportOnlyPolicy: null,
+  };
+}
+
+function buildRestrictedProbeHtml(
+  origin: string,
+  reportingHeader: string,
+  enforcedPolicy: string,
+  reportOnlyPolicy: string | null,
+  mode: string,
+): string {
+  const reportOnlyLine = reportOnlyPolicy
+    ? `\n      <p class="probe-meta">\n        Report-Only: <code>Permissions-Policy-Report-Only: ${escapeHtml(reportOnlyPolicy)}</code>\n      </p>`
+    : "";
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -43,15 +113,15 @@ function buildRestrictedProbeHtml(origin: string, reportingHeader: string): stri
   <main class="probe-shell">
     <header class="probe-header">
       <div class="probe-title-row">
-        <span class="badge badge-danger">Permissions-Policy Boundary</span>
+        <span class="badge badge-danger">Permissions-Policy Boundary (${escapeHtml(mode)})</span>
         <code class="mono-pill">/probe/restricted-policy</code>
       </div>
       <p class="probe-meta">
-        Origin: <code>${escapeHtml(origin)}</code>
+        Document Origin: <code id="probe-origin-value">${escapeHtml(origin)}</code>
       </p>
       <p class="probe-meta">
-        Header: <code>Permissions-Policy: ${escapeHtml(RESTRICTED_FRAME_PERMISSIONS_POLICY)}</code>
-      </p>
+        Header: <code>Permissions-Policy: ${escapeHtml(enforcedPolicy)}</code>
+      </p>${reportOnlyLine}
       <p class="probe-meta">
         Reporting: <code>${escapeHtml(reportingHeader)}</code>
       </p>
@@ -160,25 +230,39 @@ export default {
         );
       }
 
-      const reportingHeader = `perm-endpoint="${url.origin}/api/report-noop"`;
+      const resolved = resolveProbePolicyHeaders(url.searchParams);
+      const reportingHeader = `default="${url.origin}/api/report-noop", perm-endpoint="${url.origin}/api/report-noop"`;
       const headers = new Headers({
         "Content-Type": "text/html; charset=utf-8",
-        "Permissions-Policy": RESTRICTED_FRAME_PERMISSIONS_POLICY,
+        "Permissions-Policy": resolved.enforcedPolicy,
         "Reporting-Endpoints": reportingHeader,
         "Content-Security-Policy": PROBE_FRAME_CSP,
         "X-Content-Type-Options": "nosniff",
         "Referrer-Policy": "strict-origin-when-cross-origin",
         "Cache-Control": "no-store",
       });
+      if (resolved.reportOnlyPolicy) {
+        headers.set("Permissions-Policy-Report-Only", resolved.reportOnlyPolicy);
+      }
+      headers.delete("X-Frame-Options");
 
       if (request.method === "HEAD") {
         return new Response(null, { status: 200, headers });
       }
 
-      return new Response(buildRestrictedProbeHtml(url.origin, reportingHeader), {
-        status: 200,
-        headers,
-      });
+      return new Response(
+        buildRestrictedProbeHtml(
+          url.origin,
+          reportingHeader,
+          resolved.enforcedPolicy,
+          resolved.reportOnlyPolicy,
+          resolved.mode,
+        ),
+        {
+          status: 200,
+          headers,
+        },
+      );
     }
 
     if (pathname === "/api/policy-meta") {
@@ -199,7 +283,7 @@ export default {
           path: "/probe/restricted-policy",
           contentSecurityPolicy: PROBE_FRAME_CSP,
           permissionsPolicy: RESTRICTED_FRAME_PERMISSIONS_POLICY,
-          reportingEndpoints: `perm-endpoint="${url.origin}/api/report-noop"`,
+          reportingEndpoints: `default="${url.origin}/api/report-noop", perm-endpoint="${url.origin}/api/report-noop"`,
         },
       };
 

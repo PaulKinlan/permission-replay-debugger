@@ -653,3 +653,216 @@ export function summarizePolicyPosture(permissionStates = [], journalEntries = [
     postureLabel,
   };
 }
+
+export const POLICY_REPLAY_CAPABILITIES = Object.freeze([
+  "camera",
+  "microphone",
+  "geolocation",
+  "usb",
+  "clipboard-read",
+  "payment",
+]);
+
+/**
+ * Default policy matrix matching `/probe/restricted-policy` strict mode.
+ * Values: "deny" (directive=()), "self" (directive=(self)), "report-only" (enforced=(self) + report-only=()).
+ * @type {Readonly<Record<string, "deny" | "self" | "report-only">>}
+ */
+export const DEFAULT_POLICY_MATRIX = Object.freeze({
+  camera: "deny",
+  microphone: "deny",
+  geolocation: "deny",
+  usb: "deny",
+  "clipboard-read": "self",
+  payment: "deny",
+});
+
+/**
+ * Build Permissions-Policy and optional Permissions-Policy-Report-Only header strings
+ * from an editable policy matrix.
+ *
+ * @param {Record<string, string>} policyMatrix
+ * @returns {{ enforced: string, reportOnly: string | null }}
+ */
+export function buildPermissionsPolicyHeader(policyMatrix = {}) {
+  const enforcedParts = [];
+  const reportOnlyParts = [];
+
+  for (const cap of POLICY_REPLAY_CAPABILITIES) {
+    const rule = String(policyMatrix[cap] ?? DEFAULT_POLICY_MATRIX[cap] ?? "deny").toLowerCase();
+    if (rule === "self") {
+      enforcedParts.push(`${cap}=(self)`);
+    } else if (rule === "report-only") {
+      enforcedParts.push(`${cap}=(self)`);
+      reportOnlyParts.push(`${cap}=()`);
+    } else {
+      enforcedParts.push(`${cap}=()`);
+    }
+  }
+
+  return {
+    enforced: enforcedParts.join(", "),
+    reportOnly: reportOnlyParts.length > 0 ? reportOnlyParts.join(", ") : null,
+  };
+}
+
+/**
+ * Re-evaluate a recorded journal run against an edited permission policy matrix
+ * (including host Permissions-Policy, iframe `allow` delegation, child HTTP policy,
+ * and opaque `sandbox="allow-scripts"` mode).
+ *
+ * Unlike a static snapshot copy, every recorded step is recomputed against the
+ * supplied policy rules and compared with its recorded outcome to surface flips.
+ *
+ * @param {Array<Record<string, any>>} recordedEntries
+ * @param {Record<string, string>} policyMatrix
+ * @param {{
+ *   hostPolicy?: Record<string, string>,
+ *   iframeAllow?: Record<string, boolean>,
+ *   sandboxed?: boolean,
+ *   browserStates?: Record<string, string> | Array<{ name: string, state: string }>
+ * }} [options]
+ */
+export function replayRun(recordedEntries = [], policyMatrix = {}, options = {}) {
+  const hostPolicy = options.hostPolicy ?? {};
+  const iframeAllow = options.iframeAllow ?? {};
+  const sandboxed = Boolean(options.sandboxed);
+
+  /** @type {Map<string, string>} */
+  const browserStateMap = new Map();
+  if (Array.isArray(options.browserStates)) {
+    for (const item of options.browserStates) {
+      if (item && typeof item.name === "string") {
+        browserStateMap.set(item.name.toLowerCase(), String(item.state ?? "prompt").toLowerCase());
+      }
+    }
+  } else if (options.browserStates && typeof options.browserStates === "object") {
+    for (const [k, v] of Object.entries(options.browserStates)) {
+      browserStateMap.set(k.toLowerCase(), String(v ?? "prompt").toLowerCase());
+    }
+  }
+
+  const normalizedMatrix = /** @type {Record<string, "deny" | "self" | "report-only">} */ ({});
+  for (const cap of POLICY_REPLAY_CAPABILITIES) {
+    const val = String(policyMatrix[cap] ?? DEFAULT_POLICY_MATRIX[cap] ?? "deny").toLowerCase();
+    normalizedMatrix[cap] =
+      val === "self" ? "self" : val === "report-only" ? "report-only" : "deny";
+  }
+
+  const replayedEntries = [];
+  const diffs = [];
+  let flippedToBlocked = 0;
+  let flippedToAllowed = 0;
+  let reportOnlyObserved = 0;
+
+  for (const entry of recordedEntries) {
+    const cap = String(entry?.permissionName ?? "unknown").trim().toLowerCase();
+    const originalState = String(entry?.state ?? "unknown").trim().toLowerCase();
+    const isTrackedDirective = Object.prototype.hasOwnProperty.call(normalizedMatrix, cap);
+
+    if (!isTrackedDirective) {
+      const preserved = {
+        ...entry,
+        replayState: originalState,
+        replayReason: "Not controlled by Permissions-Policy directives; state unchanged.",
+        changed: false,
+      };
+      replayedEntries.push(preserved);
+      continue;
+    }
+
+    const hostRule = String(hostPolicy[cap] ?? "self").toLowerCase();
+    const frameRule = normalizedMatrix[cap];
+    const hasAllowDelegation = iframeAllow[cap] !== undefined ? Boolean(iframeAllow[cap]) : true;
+    const baselineBrowserState = browserStateMap.get(cap) ?? "prompt";
+
+    let replayState = originalState;
+    let replayReason = "";
+    let reportOnlyViolation = false;
+
+    if (hostRule === "deny") {
+      replayState = "policy-blocked";
+      replayReason = `Host document Permissions-Policy denies ${cap}=(); child iframe allow cannot override.`;
+    } else if (sandboxed && !hasAllowDelegation) {
+      replayState = "policy-blocked";
+      replayReason = `Opaque sandbox="allow-scripts" frame without iframe allow="${cap}" blocks ${cap}.`;
+    } else if (!hasAllowDelegation) {
+      replayState = "policy-blocked";
+      replayReason = `Parent <iframe allow> does not delegate "${cap}" to the child frame.`;
+    } else if (frameRule === "deny") {
+      replayState = "policy-blocked";
+      replayReason = `Child HTTP Permissions-Policy header sets ${cap}=(), overriding parent allow.`;
+    } else if (frameRule === "report-only") {
+      reportOnlyViolation = true;
+      reportOnlyObserved += 1;
+      if (sandboxed) {
+        replayState = "denied";
+        replayReason = `Permissions-Policy-Report-Only records violation; opaque sandbox origin denies persistent grant.`;
+      } else if (baselineBrowserState === "granted" || baselineBrowserState === "denied") {
+        replayState = baselineBrowserState;
+        replayReason = `Permissions-Policy-Report-Only logs violation without blocking; falls through to browser state "${baselineBrowserState}".`;
+      } else {
+        replayState = "prompt";
+        replayReason = `Permissions-Policy-Report-Only logs violation without blocking; call reaches browser permission prompt.`;
+      }
+    } else {
+      // frameRule === "self"
+      if (sandboxed) {
+        replayState = "denied";
+        replayReason = `Child policy allows ${cap}=(self), but opaque sandbox origin ("null") does not match 'self'.`;
+      } else if (baselineBrowserState === "granted") {
+        replayState = "granted";
+        replayReason = `Host, iframe allow, and child ${cap}=(self) permit call; browser state is granted.`;
+      } else if (baselineBrowserState === "denied") {
+        replayState = "denied";
+        replayReason = `Policy headers permit ${cap}=(self), but browser permission state is denied.`;
+      } else {
+        replayState = "prompt";
+        replayReason = `Policy headers permit ${cap}=(self); call proceeds past policy boundary to browser prompt.`;
+      }
+    }
+
+    const changed = replayState !== originalState;
+    if (changed) {
+      if (replayState === "policy-blocked") {
+        flippedToBlocked += 1;
+      } else if (originalState === "policy-blocked" && replayState !== "policy-blocked") {
+        flippedToAllowed += 1;
+      }
+      diffs.push({
+        step: entry.step,
+        toolName: entry.toolName,
+        permissionName: cap,
+        originalState,
+        replayState,
+        reportOnlyViolation,
+        reason: replayReason,
+      });
+    }
+
+    replayedEntries.push({
+      ...entry,
+      state: replayState,
+      originalState,
+      replayState,
+      replayReason,
+      reportOnlyViolation,
+      changed,
+    });
+  }
+
+  return {
+    policyMatrix: normalizedMatrix,
+    headers: buildPermissionsPolicyHeader(normalizedMatrix),
+    sandboxed,
+    replayedEntries,
+    diffs,
+    summary: {
+      totalEvaluated: replayedEntries.length,
+      changedCount: diffs.length,
+      flippedToBlocked,
+      flippedToAllowed,
+      reportOnlyObserved,
+    },
+  };
+}

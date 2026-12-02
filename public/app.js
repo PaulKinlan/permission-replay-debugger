@@ -1,12 +1,44 @@
 import {
   PERMISSION_PROBES,
+  DEFAULT_POLICY_MATRIX,
+  buildPermissionsPolicyHeader,
   createJournalEntry,
   correlateViolationsToStep,
+  replayRun,
   serializeJsonl,
   parseJsonl,
   summarizePolicyPosture,
 } from "/lib/perm-journal.js";
 import { highlightElement, tokenizeCode } from "/lib/syntax-highlight.js";
+
+const isEmbedMode = new URLSearchParams(window.location.search).get("embed") === "1";
+if (isEmbedMode) {
+  document.documentElement.dataset.embed = "1";
+}
+
+if (window.parent !== window || isEmbedMode) {
+  let lastPostedHeight = 0;
+  let heightRaf = 0;
+  const postHeight = () => {
+    heightRaf = 0;
+    const height = Math.ceil(document.documentElement.scrollHeight);
+    if (Math.abs(height - lastPostedHeight) >= 4) {
+      lastPostedHeight = height;
+      window.parent.postMessage({ type: "aifocus:lab-height", height }, "*");
+    }
+  };
+  const scheduleHeightPost = () => {
+    if (!heightRaf) {
+      heightRaf = window.requestAnimationFrame(postHeight);
+    }
+  };
+  if (typeof ResizeObserver === "function" && document.body) {
+    const observer = new ResizeObserver(scheduleHeightPost);
+    observer.observe(document.body);
+  }
+  window.addEventListener("load", scheduleHeightPost);
+  scheduleHeightPost();
+}
 
 const OPFS_FILENAME = "perm-journal.jsonl";
 const SCRIPTED_REPLAY_STEPS = [
@@ -16,16 +48,31 @@ const SCRIPTED_REPLAY_STEPS = [
   { step: "step-04", toolName: "hardware.enumerate_usb_device", capability: "usb" },
 ];
 
+/**
+ * @typedef {{ resolve: (value: any) => void, reject: (reason?: any) => void, timer: number }} PendingRequest
+ */
+
 const state = {
   permissionStates: PERMISSION_PROBES.map((probe) => ({
-    name: probe.name,
+    name: /** @type {string} */ (probe.name),
     state: "unscanned",
     detail: "Not queried yet.",
   })),
+  /** @type {Map<string, boolean | null>} */
   iframeAllows: new Map(),
   frameReady: false,
+  sandboxedFrame: false,
+  allowAttrEnabled: true,
+  liveProbePath: "/probe/restricted-policy",
+  /** @type {Record<string, "deny" | "self" | "report-only">} */
+  policyMatrix: { ...DEFAULT_POLICY_MATRIX },
+  /** @type {ReturnType<typeof replayRun> | null} */
+  lastReplayResult: null,
+  /** @type {boolean | null} */
   reportingObserverSupported: null,
+  /** @type {Array<ReturnType<typeof createJournalEntry>>} */
   rawEntries: [],
+  /** @type {Array<Record<string, any>>} */
   reportEvents: [],
   correlationResult: correlateViolationsToStep([], []),
   opfsAvailable: false,
@@ -33,11 +80,13 @@ const state = {
   persistedJsonl: "",
   wireHeadersText: "Fetching live headers...",
   stepCounter: 0,
+  /** @type {Map<string, PendingRequest>} */
   pendingRequests: new Map(),
 };
 
 const els = {
   statusOutput: document.getElementById("status-output"),
+  embedPolicyNote: document.getElementById("embed-policy-note"),
   kpiPosture: document.getElementById("kpi-posture"),
   kpiEntries: document.getElementById("kpi-entries"),
   kpiEnforced: document.getElementById("kpi-enforced"),
@@ -48,7 +97,17 @@ const els = {
   correlationTbody: document.getElementById("correlation-tbody"),
   correlationCountBadge: document.getElementById("correlation-count-badge"),
   frameReadyBadge: document.getElementById("frame-ready-badge"),
+  frameIsolationBadge: document.getElementById("frame-isolation-badge"),
+  probeFrameSrcLabel: document.getElementById("probe-frame-src-label"),
+  toggleSandboxFrame: /** @type {HTMLInputElement | null} */ (document.getElementById("toggle-sandbox-frame")),
+  toggleAllowAttr: /** @type {HTMLInputElement | null} */ (document.getElementById("toggle-allow-attr")),
   probeFrame: /** @type {HTMLIFrameElement | null} */ (document.getElementById("probe-frame")),
+  policyHeaderPreview: document.getElementById("policy-header-preview"),
+  replayDiffBadge: document.getElementById("replay-diff-badge"),
+  replayDiffTbody: document.getElementById("replay-diff-tbody"),
+  btnReplayPolicy: document.getElementById("btn-replay-policy"),
+  btnApplyLivePolicy: document.getElementById("btn-apply-live-policy"),
+  btnResetPolicyStrict: document.getElementById("btn-reset-policy-strict"),
   journalLineCount: document.getElementById("journal-line-count"),
   jsonlCode: document.getElementById("jsonl-code"),
   diffCode: document.getElementById("diff-code"),
@@ -67,12 +126,21 @@ const els = {
   btnReloadFrame: document.getElementById("btn-reload-frame"),
 };
 
+if (els.embedPolicyNote && window.top !== window) {
+  els.embedPolicyNote.hidden = false;
+}
+
+/** @param {string} message */
 function setStatus(message) {
   if (els.statusOutput) {
     els.statusOutput.textContent = message;
   }
 }
 
+/**
+ * @param {string} text
+ * @param {string} variant
+ */
 function makeBadge(text, variant) {
   const span = document.createElement("span");
   span.className = `badge badge-${variant}`;
@@ -80,6 +148,7 @@ function makeBadge(text, variant) {
   return span;
 }
 
+/** @param {string} value */
 function stateBadgeVariant(value) {
   if (value === "granted" || value === "allowed") return "ok";
   if (value === "denied" || value === "policy-blocked" || value === "policy-enforced") {
@@ -109,8 +178,13 @@ function recomputeAndRender() {
   renderCorrelations();
   renderJournalAndDiff();
   renderWireInspector(posture);
+  renderPolicyHeaderPreview();
+  if (state.lastReplayResult) {
+    renderPolicyReplayDiff();
+  }
 }
 
+/** @param {ReturnType<typeof summarizePolicyPosture>} posture */
 function renderKpis(posture) {
   if (els.kpiPosture) {
     els.kpiPosture.textContent = posture.postureLabel;
@@ -132,6 +206,7 @@ function renderKpis(posture) {
   }
 }
 
+/** @param {ReturnType<typeof summarizePolicyPosture>} posture */
 function renderMatrix(posture) {
   if (!els.matrixTbody) return;
   const fragment = document.createDocumentFragment();
@@ -436,6 +511,7 @@ function renderJournalAndDiff() {
   }
 }
 
+/** @param {ReturnType<typeof summarizePolicyPosture>} posture */
 function renderWireInspector(posture) {
   if (els.headersCode) {
     highlightElement(els.headersCode, state.wireHeadersText, "wire");
@@ -471,14 +547,19 @@ async function inspectLiveWireHeaders() {
   try {
     const [rootRes, probeRes] = await Promise.all([
       fetch("/", { method: "HEAD", cache: "no-store" }),
-      fetch("/probe/restricted-policy", { method: "HEAD", cache: "no-store" }),
+      fetch(state.liveProbePath, { method: "HEAD", cache: "no-store" }),
     ]);
 
+    /**
+     * @param {string} label
+     * @param {Response} res
+     */
     const formatHeaders = (label, res) => {
       const keys = [
         "content-type",
         "cache-control",
         "permissions-policy",
+        "permissions-policy-report-only",
         "reporting-endpoints",
         "content-security-policy",
         "x-content-type-options",
@@ -495,7 +576,7 @@ async function inspectLiveWireHeaders() {
     };
 
     state.wireHeadersText = `${formatHeaders("GET /", rootRes)}\n\n${formatHeaders(
-      "GET /probe/restricted-policy",
+      `GET ${state.liveProbePath}`,
       probeRes,
     )}`;
 
@@ -602,6 +683,9 @@ async function scanLivePermissions() {
   recomputeAndRender();
 }
 
+/**
+ * @param {{ step: string, toolName: string, capability: string }} params
+ */
 function sendAttemptToFrame({ step, toolName, capability }) {
   const frameWindow = els.probeFrame?.contentWindow;
   if (!frameWindow) {
@@ -610,11 +694,12 @@ function sendAttemptToFrame({ step, toolName, capability }) {
 
   const requestId = `req-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
   const correlationId = `${step}:${capability}:${requestId}`;
+  const targetOrigin = state.sandboxedFrame ? "*" : window.location.origin;
 
   return new Promise((resolve, reject) => {
     const timer = window.setTimeout(() => {
       state.pendingRequests.delete(requestId);
-      reject(new Error(`Timed out waiting for ${capability} probe inside /probe/restricted-policy.`));
+      reject(new Error(`Timed out waiting for ${capability} probe inside ${state.liveProbePath}.`));
     }, 4500);
 
     state.pendingRequests.set(requestId, { resolve, reject, timer });
@@ -628,7 +713,7 @@ function sendAttemptToFrame({ step, toolName, capability }) {
         capability,
         correlationId,
       },
-      window.location.origin,
+      targetOrigin,
     );
   });
 }
@@ -639,7 +724,10 @@ async function ensureFrameReady() {
   }
   const frameWindow = els.probeFrame?.contentWindow;
   if (frameWindow) {
-    frameWindow.postMessage({ kind: "probe:ping" }, window.location.origin);
+    frameWindow.postMessage(
+      { kind: "probe:ping" },
+      state.sandboxedFrame ? "*" : window.location.origin,
+    );
   }
   await new Promise((resolve) => setTimeout(resolve, 250));
 }
@@ -689,6 +777,10 @@ async function runScriptedToolReplay() {
   }
 }
 
+/**
+ * @param {string} capability
+ * @param {string} toolName
+ */
 async function runSingleProbe(capability, toolName) {
   await ensureFrameReady();
   const stepId = nextStepId("tool");
@@ -882,8 +974,179 @@ function clearInMemoryJournal() {
   recomputeAndRender();
 }
 
+function buildProbePathFromMatrix() {
+  const allow = [];
+  const reportOnly = [];
+  for (const [cap, rule] of Object.entries(state.policyMatrix)) {
+    if (rule === "self") allow.push(cap);
+    else if (rule === "report-only") reportOnly.push(cap);
+  }
+  if (allow.length === 0 && reportOnly.length === 0) {
+    return "/probe/restricted-policy";
+  }
+  const params = new URLSearchParams();
+  params.set("policy", "custom");
+  if (allow.length > 0) params.set("allow", allow.join(","));
+  if (reportOnly.length > 0) params.set("reportOnly", reportOnly.join(","));
+  return `/probe/restricted-policy?${params.toString()}`;
+}
+
+function renderPolicyHeaderPreview() {
+  if (!els.policyHeaderPreview) return;
+  const built = buildPermissionsPolicyHeader(state.policyMatrix);
+  const text = built.reportOnly
+    ? `Permissions-Policy: ${built.enforced} | Permissions-Policy-Report-Only: ${built.reportOnly}`
+    : `Permissions-Policy: ${built.enforced}`;
+  els.policyHeaderPreview.textContent = text;
+}
+
+function renderPolicyReplayDiff() {
+  if (!els.replayDiffTbody || !els.replayDiffBadge) return;
+  const result = state.lastReplayResult;
+  if (!result || result.replayedEntries.length === 0) {
+    els.replayDiffBadge.textContent = "0 outcome flips";
+    els.replayDiffBadge.className = "badge badge-muted";
+    const tr = document.createElement("tr");
+    const td = document.createElement("td");
+    td.colSpan = 6;
+    td.className = "empty-cell";
+    td.textContent =
+      "Record steps with Step 1 or Step 2, edit any capability policy above, then click Replay Stored Trace Against Policy.";
+    tr.appendChild(td);
+    els.replayDiffTbody.replaceChildren(tr);
+    return;
+  }
+
+  const flips = result.summary.changedCount;
+  els.replayDiffBadge.textContent = `${flips} outcome flip${flips === 1 ? "" : "s"} (${result.summary.flippedToBlocked} -> blocked, ${result.summary.flippedToAllowed} -> unblocked)`;
+  els.replayDiffBadge.className = `badge ${flips > 0 ? "badge-accent" : "badge-muted"}`;
+
+  const fragment = document.createDocumentFragment();
+  for (const entry of result.replayedEntries) {
+    const tr = document.createElement("tr");
+    if (entry.changed) {
+      tr.className = "replay-row-changed";
+    }
+
+    const tdStep = document.createElement("td");
+    const stepCode = document.createElement("code");
+    stepCode.textContent = String(entry.step);
+    tdStep.appendChild(stepCode);
+
+    const tdCap = document.createElement("td");
+    const capCode = document.createElement("code");
+    capCode.textContent = entry.permissionName;
+    tdCap.appendChild(capCode);
+
+    const tdOrig = document.createElement("td");
+    const orig = entry.originalState ?? entry.state;
+    tdOrig.appendChild(makeBadge(orig, stateBadgeVariant(orig)));
+
+    const tdReplayed = document.createElement("td");
+    tdReplayed.appendChild(makeBadge(entry.replayState, stateBadgeVariant(entry.replayState)));
+
+    const tdStatus = document.createElement("td");
+    if (entry.changed) {
+      tdStatus.appendChild(makeBadge("flipped", "accent"));
+    } else if (entry.reportOnlyViolation) {
+      tdStatus.appendChild(makeBadge("report-only", "warn"));
+    } else {
+      tdStatus.appendChild(makeBadge("unchanged", "muted"));
+    }
+
+    const tdReason = document.createElement("td");
+    tdReason.textContent = entry.replayReason;
+
+    tr.append(tdStep, tdCap, tdOrig, tdReplayed, tdStatus, tdReason);
+    fragment.appendChild(tr);
+  }
+  els.replayDiffTbody.replaceChildren(fragment);
+}
+
+function executePolicyReplay() {
+  const sourceEntries =
+    state.correlationResult.entries.length > 0
+      ? state.correlationResult.entries
+      : SCRIPTED_REPLAY_STEPS.map((def, idx) =>
+          createJournalEntry({
+            step: def.step,
+            toolName: def.toolName,
+            origin: window.location.origin,
+            permissionName: def.capability,
+            state: "policy-blocked",
+            source: "permissions-policy-iframe",
+            detail: "Baseline strict restricted-policy trace",
+            ts: Date.now() + idx * 10,
+            frameUrl: `${window.location.origin}/probe/restricted-policy`,
+          }),
+        );
+
+  /** @type {Record<string, boolean>} */
+  const iframeAllow = {
+    camera: state.allowAttrEnabled,
+    microphone: state.allowAttrEnabled,
+    geolocation: state.allowAttrEnabled,
+    usb: state.allowAttrEnabled,
+    "clipboard-read": state.allowAttrEnabled,
+    payment: state.allowAttrEnabled,
+  };
+
+  state.lastReplayResult = replayRun(sourceEntries, state.policyMatrix, {
+    iframeAllow,
+    sandboxed: state.sandboxedFrame,
+    browserStates: state.permissionStates,
+  });
+
+  renderPolicyHeaderPreview();
+  renderPolicyReplayDiff();
+  setStatus(
+    `Policy replay evaluated ${state.lastReplayResult.summary.totalEvaluated} step(s): ${state.lastReplayResult.summary.changedCount} outcome flip(s) (${state.lastReplayResult.summary.reportOnlyObserved} report-only).`,
+  );
+}
+
+function reloadProbeFrameWithSettings() {
+  if (!els.probeFrame) return;
+  state.frameReady = false;
+  state.iframeAllows.clear();
+
+  if (state.sandboxedFrame) {
+    els.probeFrame.setAttribute("sandbox", "allow-scripts");
+  } else {
+    els.probeFrame.removeAttribute("sandbox");
+  }
+
+  if (state.allowAttrEnabled) {
+    els.probeFrame.setAttribute("allow", "camera; microphone; geolocation; usb");
+  } else {
+    els.probeFrame.removeAttribute("allow");
+  }
+
+  if (els.frameIsolationBadge) {
+    els.frameIsolationBadge.className = state.sandboxedFrame ? "badge badge-warn" : "badge badge-muted";
+    els.frameIsolationBadge.textContent = state.sandboxedFrame
+      ? 'sandbox="allow-scripts" (opaque null origin)'
+      : "same-origin iframe (unsandboxed)";
+  }
+
+  if (els.frameReadyBadge) {
+    els.frameReadyBadge.className = "badge badge-muted";
+    els.frameReadyBadge.textContent = "reloading...";
+  }
+
+  const sep = state.liveProbePath.includes("?") ? "&" : "?";
+  if (els.probeFrameSrcLabel) {
+    els.probeFrameSrcLabel.textContent = state.liveProbePath;
+  }
+  els.probeFrame.src = `${state.liveProbePath}${sep}t=${Date.now()}`;
+  void inspectLiveWireHeaders();
+}
+
 window.addEventListener("message", (event) => {
-  if (event.origin !== window.location.origin) {
+  const fromProbeFrame = els.probeFrame?.contentWindow && event.source === els.probeFrame.contentWindow;
+  const originMatches =
+    event.origin === window.location.origin ||
+    (state.sandboxedFrame && event.origin === "null" && fromProbeFrame);
+  if (!originMatches) {
     return;
   }
   const data = event.data;
@@ -901,9 +1164,10 @@ window.addEventListener("message", (event) => {
     }
     if (els.frameReadyBadge) {
       els.frameReadyBadge.className = "badge badge-ok";
+      const originTag = data.opaqueOrigin ? "opaque null" : "same-origin";
       els.frameReadyBadge.textContent = state.reportingObserverSupported
-        ? "ready · ReportingObserver active"
-        : "ready · ReportingObserver unavailable";
+        ? `ready (${originTag}) · ReportingObserver active`
+        : `ready (${originTag}) · ReportingObserver unavailable`;
     }
     recomputeAndRender();
     return;
@@ -922,23 +1186,76 @@ window.addEventListener("message", (event) => {
       origin: data.frameOrigin ?? window.location.origin,
       permissionName: data.capability ?? "unknown",
       state: data.state ?? "error",
-      source: "permissions-policy-iframe",
+      source: state.sandboxedFrame ? "sandboxed-policy-iframe" : "permissions-policy-iframe",
       detail: data.detail ?? "",
       ts: data.ts ?? Date.now(),
-      frameUrl: data.frameUrl ?? `${window.location.origin}/probe/restricted-policy`,
+      frameUrl: data.frameUrl ?? `${window.location.origin}${state.liveProbePath}`,
       correlationId: data.correlationId ?? null,
     });
     state.rawEntries.push(entry);
 
     if (data.requestId && state.pendingRequests.has(data.requestId)) {
       const pending = state.pendingRequests.get(data.requestId);
-      window.clearTimeout(pending.timer);
-      state.pendingRequests.delete(data.requestId);
-      pending.resolve(entry);
+      if (pending) {
+        window.clearTimeout(pending.timer);
+        state.pendingRequests.delete(data.requestId);
+        pending.resolve(entry);
+      }
     }
 
     recomputeAndRender();
   }
+});
+
+els.toggleSandboxFrame?.addEventListener("change", () => {
+  state.sandboxedFrame = Boolean(els.toggleSandboxFrame?.checked);
+  reloadProbeFrameWithSettings();
+  if (state.lastReplayResult) {
+    executePolicyReplay();
+  }
+});
+
+els.toggleAllowAttr?.addEventListener("change", () => {
+  state.allowAttrEnabled = Boolean(els.toggleAllowAttr?.checked);
+  reloadProbeFrameWithSettings();
+  if (state.lastReplayResult) {
+    executePolicyReplay();
+  }
+});
+
+for (const selectEl of document.querySelectorAll("select[data-policy-cap]")) {
+  selectEl.addEventListener("change", () => {
+    const cap = selectEl.getAttribute("data-policy-cap");
+    const select = /** @type {HTMLSelectElement} */ (selectEl);
+    if (cap && (select.value === "deny" || select.value === "self" || select.value === "report-only")) {
+      state.policyMatrix[cap] = select.value;
+      renderPolicyHeaderPreview();
+    }
+  });
+}
+
+els.btnReplayPolicy?.addEventListener("click", () => {
+  executePolicyReplay();
+});
+
+els.btnApplyLivePolicy?.addEventListener("click", () => {
+  state.liveProbePath = buildProbePathFromMatrix();
+  reloadProbeFrameWithSettings();
+  setStatus(`Applied edited Permissions-Policy to live iframe (${state.liveProbePath}).`);
+});
+
+els.btnResetPolicyStrict?.addEventListener("click", () => {
+  state.policyMatrix = { ...DEFAULT_POLICY_MATRIX };
+  for (const selectEl of document.querySelectorAll("select[data-policy-cap]")) {
+    const cap = selectEl.getAttribute("data-policy-cap");
+    if (cap && cap in state.policyMatrix) {
+      /** @type {HTMLSelectElement} */ (selectEl).value = state.policyMatrix[cap];
+    }
+  }
+  state.liveProbePath = "/probe/restricted-policy";
+  renderPolicyHeaderPreview();
+  reloadProbeFrameWithSettings();
+  setStatus("Reset policy matrix and live probe iframe to strict defaults.");
 });
 
 els.btnScanPermissions?.addEventListener("click", () => {
@@ -970,14 +1287,7 @@ els.btnClearJournal?.addEventListener("click", () => {
 });
 
 els.btnReloadFrame?.addEventListener("click", () => {
-  if (els.probeFrame) {
-    state.frameReady = false;
-    if (els.frameReadyBadge) {
-      els.frameReadyBadge.className = "badge badge-muted";
-      els.frameReadyBadge.textContent = "reloading...";
-    }
-    els.probeFrame.src = `/probe/restricted-policy?t=${Date.now()}`;
-  }
+  reloadProbeFrameWithSettings();
 });
 
 for (const button of document.querySelectorAll("button[data-single-probe]")) {

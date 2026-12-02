@@ -8,12 +8,26 @@
 import { highlightElement } from "/lib/syntax-highlight.js";
 
 const DIRECTIVES = ["camera", "microphone", "geolocation", "usb", "payment"];
-const TARGET_ORIGIN = window.location.origin;
+const IS_OPAQUE_ORIGIN = window.location.origin === "null";
+const PARENT_TARGET_ORIGIN = IS_OPAQUE_ORIGIN ? "*" : window.location.origin;
 
 const logCodeEl = document.getElementById("probe-log-code");
 const allowsListEl = document.getElementById("policy-allows-list");
-const logLines = [];
+const originValueEl = document.getElementById("probe-origin-value");
+if (originValueEl) {
+  originValueEl.textContent = IS_OPAQUE_ORIGIN
+    ? 'null (opaque sandbox="allow-scripts")'
+    : window.location.origin;
+}
 
+/** @type {string[]} */
+const logLines = [];
+/** @type {{ requestId?: string | null, step?: string | null, toolName?: string | null, correlationId?: string | null } | null} */
+let activeAttemptMeta = null;
+
+/**
+ * @param {string} line
+ */
 function appendLogLine(line) {
   const stamp = new Date().toISOString();
   logLines.push(`${stamp}  ${line}`);
@@ -25,14 +39,18 @@ function appendLogLine(line) {
   }
 }
 
+/**
+ * @param {Record<string, unknown>} payload
+ */
 function postToParent(payload) {
   if (window.parent && window.parent !== window) {
-    window.parent.postMessage(payload, TARGET_ORIGIN);
+    window.parent.postMessage(payload, PARENT_TARGET_ORIGIN);
   }
 }
 
 function getPolicyObject() {
-  return document.permissionsPolicy ?? document.featurePolicy ?? null;
+  const doc = /** @type {any} */ (document);
+  return doc.permissionsPolicy ?? doc.featurePolicy ?? null;
 }
 
 function inspectAllowsFeatureMatrix() {
@@ -49,6 +67,9 @@ function inspectAllowsFeatureMatrix() {
   });
 }
 
+/**
+ * @param {Array<{ directive: string, allowed: boolean | null }>} matrix
+ */
 function renderAllowsList(matrix) {
   if (!allowsListEl) {
     return;
@@ -119,7 +140,12 @@ function serializeReport(report) {
   };
 }
 
-function handleObservedReports(reports, meta = {}) {
+/**
+ * @param {any[]} reports
+ * @param {{ step?: string | null, correlationId?: string | null }} [meta]
+ */
+function handleObservedReports(reports, meta) {
+  const effectiveMeta = meta ?? activeAttemptMeta ?? {};
   for (const report of reports) {
     const serialized = serializeReport(report);
     appendLogLine(
@@ -129,8 +155,8 @@ function handleObservedReports(reports, meta = {}) {
       kind: "probe:violation-report",
       report: {
         ...serialized,
-        step: meta.step ?? null,
-        correlationId: meta.correlationId ?? null,
+        step: effectiveMeta.step ?? null,
+        correlationId: effectiveMeta.correlationId ?? null,
       },
       frameOrigin: window.location.origin,
       frameUrl: window.location.href,
@@ -138,13 +164,15 @@ function handleObservedReports(reports, meta = {}) {
   }
 }
 
+/** @type {any} */
 let activeObserver = null;
 const reportingObserverSupported = "ReportingObserver" in window;
 
 if (reportingObserverSupported) {
   try {
-    activeObserver = new ReportingObserver(
-      (reports) => {
+    const ReportingObserverCtor = /** @type {any} */ (window).ReportingObserver;
+    activeObserver = new ReportingObserverCtor(
+      (/** @type {any[]} */ reports) => {
         handleObservedReports(reports);
       },
       {
@@ -162,12 +190,20 @@ if (reportingObserverSupported) {
   appendLogLine("ReportingObserver API is unavailable in this browser.");
 }
 
+/**
+ * @param {number} ms
+ */
 function waitMs(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/**
+ * @param {string} capability
+ * @param {{ requestId?: string | null, step?: string | null, toolName?: string | null, correlationId?: string | null }} [meta]
+ */
 async function runCapabilityAttempt(capability, meta = {}) {
   const startedAt = Date.now();
+  activeAttemptMeta = meta;
   const policy = getPolicyObject();
   const policyAllows =
     policy && typeof policy.allowsFeature === "function"
@@ -207,21 +243,24 @@ async function runCapabilityAttempt(capability, meta = {}) {
         state = "unsupported";
         detail = "navigator.geolocation.getCurrentPosition is unavailable in this runtime.";
       } else {
-        const pos = await new Promise((resolve, reject) => {
-          navigator.geolocation.getCurrentPosition(resolve, reject, {
-            timeout: 2000,
-            maximumAge: 0,
-          });
-        });
+        const pos = /** @type {GeolocationPosition} */ (
+          await new Promise((resolve, reject) => {
+            navigator.geolocation.getCurrentPosition(resolve, reject, {
+              timeout: 2000,
+              maximumAge: 0,
+            });
+          })
+        );
         state = "granted";
         detail = `Position obtained (accuracy ${Math.round(pos.coords.accuracy)}m).`;
       }
     } else if (capability === "usb") {
-      if (!navigator.usb || typeof navigator.usb.requestDevice !== "function") {
+      const navAny = /** @type {any} */ (navigator);
+      if (!navAny.usb || typeof navAny.usb.requestDevice !== "function") {
         state = "unsupported";
         detail = "navigator.usb.requestDevice is unavailable in this browser.";
       } else {
-        await navigator.usb.requestDevice({ filters: [] });
+        await navAny.usb.requestDevice({ filters: [] });
         state = "granted";
         detail = "navigator.usb.requestDevice resolved.";
       }
@@ -267,6 +306,7 @@ async function runCapabilityAttempt(capability, meta = {}) {
       handleObservedReports(queuedAfter, meta);
     }
   }
+  activeAttemptMeta = null;
 
   appendLogLine(`[Attempt] capability=${capability} state=${state} detail=${detail}`);
 
@@ -305,7 +345,10 @@ for (const button of document.querySelectorAll("button[data-probe]")) {
 }
 
 window.addEventListener("message", (event) => {
-  if (event.origin !== TARGET_ORIGIN) {
+  if (event.source !== window.parent) {
+    return;
+  }
+  if (!IS_OPAQUE_ORIGIN && event.origin !== window.location.origin) {
     return;
   }
   const data = event.data;
@@ -326,6 +369,7 @@ window.addEventListener("message", (event) => {
       allowsMatrix: inspectAllowsFeatureMatrix(),
       frameOrigin: window.location.origin,
       frameUrl: window.location.href,
+      opaqueOrigin: IS_OPAQUE_ORIGIN,
     });
   }
 });
@@ -336,4 +380,5 @@ postToParent({
   allowsMatrix: matrix,
   frameOrigin: window.location.origin,
   frameUrl: window.location.href,
+  opaqueOrigin: IS_OPAQUE_ORIGIN,
 });

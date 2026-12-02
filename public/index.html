@@ -18,11 +18,11 @@
       <nav aria-label="Breadcrumb and references" class="topbar-nav">
         <ul class="breadcrumb-list">
           <li>
-            <a href="https://aifoc.us/my-chrome-extensions-are-just-prompts/" rel="noopener noreferrer">aifoc.us: extensions as prompts</a>
+            <a href="https://aifoc.us/my-chrome-extensions-are-just-prompts/" target="_blank" rel="noopener noreferrer">aifoc.us: extensions as prompts</a>
           </li>
           <li aria-hidden="true" class="sep">/</li>
           <li>
-            <a href="https://aifoc.us/agent-do-my-agent-loop/" rel="noopener noreferrer">agent loop</a>
+            <a href="https://aifoc.us/agent-do-my-agent-loop/" target="_blank" rel="noopener noreferrer">agent loop</a>
           </li>
           <li aria-hidden="true" class="sep">/</li>
           <li><span class="current-crumb">permission-replay-debugger</span></li>
@@ -30,10 +30,10 @@
       </nav>
 
       <div class="topbar-links">
-        <a href="https://developer.mozilla.org/en-US/docs/Web/API/Permissions_API" rel="noopener noreferrer">Permissions API</a>
-        <a href="https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Permissions-Policy" rel="noopener noreferrer">Permissions-Policy</a>
-        <a href="https://developer.mozilla.org/en-US/docs/Web/API/ReportingObserver" rel="noopener noreferrer">ReportingObserver</a>
-        <a href="https://github.com/PaulKinlan/permission-replay-debugger" rel="noopener noreferrer" class="github-link">GitHub</a>
+        <a href="https://developer.mozilla.org/en-US/docs/Web/API/Permissions_API" target="_blank" rel="noopener noreferrer">Permissions API</a>
+        <a href="https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Permissions-Policy" target="_blank" rel="noopener noreferrer">Permissions-Policy</a>
+        <a href="https://developer.mozilla.org/en-US/docs/Web/API/ReportingObserver" target="_blank" rel="noopener noreferrer">ReportingObserver</a>
+        <a href="https://github.com/PaulKinlan/permission-replay-debugger" target="_blank" rel="noopener noreferrer" class="github-link">GitHub</a>
       </div>
     </div>
   </header>
@@ -44,8 +44,9 @@
       <h1>Permission Replay Debugger</h1>
       <p class="lede">
         Queries live browser permission states without triggering user prompts, executes capability probes inside an HTTP
-        <code>Permissions-Policy</code> sandbox iframe (<code>/probe/restricted-policy</code>), correlates
-        <code>ReportingObserver</code> violation records to initiating tool steps, and persists replayable JSONL traces in
+        <code>Permissions-Policy</code> restricted iframe (<code>/probe/restricted-policy</code>) in either same-origin
+        or opaque <code>sandbox="allow-scripts"</code> mode, replays recorded traces against edited permission matrices
+        via <code>replayRun()</code>, correlates <code>ReportingObserver</code> violations, and persists JSONL traces in
         the Origin Private File System (OPFS).
       </p>
     </section>
@@ -74,6 +75,13 @@
     </nav>
 
     <div id="live-demo" class="live-demo-anchor" tabindex="-1"></div>
+
+    <div id="embed-policy-note" class="embed-policy-banner" hidden>
+      <strong>Embedded frame notice:</strong> This debugger is running inside an outer iframe. A parent host's HTTP
+      <code>Permissions-Policy</code> and <code>&lt;iframe allow&gt;</code> attribute restrict capabilities before child
+      frames evaluate their own headers. Open standalone for top-level permission comparison, or use the policy replay
+      matrix below to test delegation diffs.
+    </div>
 
     <section aria-labelledby="try-heading" class="section-block">
       <div class="section-head">
@@ -174,7 +182,7 @@
 
     <section aria-labelledby="iframe-lab-heading" class="section-block">
       <div class="section-head">
-        <h2 id="iframe-lab-heading">Sandboxed Policy Boundary &amp; Step Correlator</h2>
+        <h2 id="iframe-lab-heading">Policy Boundary, Iframe Sandbox Toggle &amp; Step Correlator</h2>
         <div class="toolbar-group">
           <button type="button" class="btn btn-sm" data-single-probe="camera" data-tool="media.capture_video_frame">Probe Camera</button>
           <button type="button" class="btn btn-sm" data-single-probe="microphone" data-tool="media.capture_audio_snippet">Probe Mic</button>
@@ -184,16 +192,38 @@
         </div>
       </div>
 
+      <div class="delegation-bar" aria-label="Iframe isolation and delegation controls">
+        <div class="delegation-controls">
+          <label class="toggle-control">
+            <input type="checkbox" id="toggle-sandbox-frame">
+            <span>Enable <code>sandbox="allow-scripts"</code> (opaque <code>null</code> origin)</span>
+          </label>
+          <label class="toggle-control">
+            <input type="checkbox" id="toggle-allow-attr" checked>
+            <span>Delegate via <code>allow="camera; microphone; geolocation; usb"</code></span>
+          </label>
+          <span id="frame-isolation-badge" class="badge badge-muted">same-origin iframe (unsandboxed)</span>
+        </div>
+        <p class="delegation-note">
+          <strong>Host delegation vs. child policy:</strong> A parent page's HTTP <code>Permissions-Policy</code> sets
+          the upper bound. The parent's <code>&lt;iframe allow&gt;</code> attribute can only delegate features the host
+          permits, and a child document's own <code>Permissions-Policy: camera=()</code> header always overrides a
+          permissive parent <code>allow</code> attribute. Enabling <code>sandbox="allow-scripts"</code> moves the frame
+          to an opaque <code>null</code> origin where <code>(self)</code> no longer matches the host origin.
+        </p>
+      </div>
+
       <div class="lab-split">
         <div class="frame-panel">
           <div class="panel-header">
-            <span class="panel-title">Live Frame: <code>/probe/restricted-policy</code></span>
+            <span class="panel-title">Live Frame: <code id="probe-frame-src-label">/probe/restricted-policy</code></span>
             <span id="frame-ready-badge" class="badge badge-muted">loading...</span>
           </div>
           <iframe
             id="probe-frame"
             class="probe-iframe"
             src="/probe/restricted-policy"
+            allow="camera; microphone; geolocation; usb"
             title="Restricted Permissions-Policy Probe Frame"
           ></iframe>
         </div>
@@ -223,6 +253,96 @@
               </tbody>
             </table>
           </div>
+        </div>
+      </div>
+    </section>
+
+    <section aria-labelledby="policy-replay-heading" class="section-block">
+      <div class="section-head">
+        <h2 id="policy-replay-heading">Editable Policy Matrix &amp; Trace Replay (<code>replayRun()</code>)</h2>
+        <div class="toolbar-group">
+          <button type="button" id="btn-replay-policy" class="btn btn-primary btn-sm">Replay Stored Trace Against Policy</button>
+          <button type="button" id="btn-apply-live-policy" class="btn btn-sm">Apply Policy to Live Iframe</button>
+          <button type="button" id="btn-reset-policy-strict" class="btn btn-subtle btn-sm">Reset Strict</button>
+        </div>
+      </div>
+
+      <div class="replay-panel">
+        <div class="policy-matrix-grid" id="policy-matrix-controls" aria-label="Editable Permissions-Policy matrix">
+          <label class="policy-select-item">
+            <span><code>camera</code></span>
+            <select data-policy-cap="camera">
+              <option value="deny" selected>deny: camera=()</option>
+              <option value="self">allow: camera=(self)</option>
+              <option value="report-only">report-only: camera=()</option>
+            </select>
+          </label>
+          <label class="policy-select-item">
+            <span><code>microphone</code></span>
+            <select data-policy-cap="microphone">
+              <option value="deny" selected>deny: microphone=()</option>
+              <option value="self">allow: microphone=(self)</option>
+              <option value="report-only">report-only: microphone=()</option>
+            </select>
+          </label>
+          <label class="policy-select-item">
+            <span><code>geolocation</code></span>
+            <select data-policy-cap="geolocation">
+              <option value="deny" selected>deny: geolocation=()</option>
+              <option value="self">allow: geolocation=(self)</option>
+              <option value="report-only">report-only: geolocation=()</option>
+            </select>
+          </label>
+          <label class="policy-select-item">
+            <span><code>usb</code></span>
+            <select data-policy-cap="usb">
+              <option value="deny" selected>deny: usb=()</option>
+              <option value="self">allow: usb=(self)</option>
+              <option value="report-only">report-only: usb=()</option>
+            </select>
+          </label>
+          <label class="policy-select-item">
+            <span><code>clipboard-read</code></span>
+            <select data-policy-cap="clipboard-read">
+              <option value="self" selected>allow: clipboard-read=(self)</option>
+              <option value="deny">deny: clipboard-read=()</option>
+              <option value="report-only">report-only: clipboard-read=()</option>
+            </select>
+          </label>
+          <label class="policy-select-item">
+            <span><code>payment</code></span>
+            <select data-policy-cap="payment">
+              <option value="deny" selected>deny: payment=()</option>
+              <option value="self">allow: payment=(self)</option>
+              <option value="report-only">report-only: payment=()</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="replay-summary-row">
+          <code id="policy-header-preview" class="mono-pill">Permissions-Policy: camera=(), microphone=(), geolocation=(), usb=(), clipboard-read=(self), payment=()</code>
+          <span id="replay-diff-badge" class="badge badge-muted">0 outcome flips</span>
+        </div>
+
+        <div class="table-wrap">
+          <table class="data-table compact-table">
+            <caption>Re-evaluated step outcomes from <code>replayRun(recordedEntries, editedPolicyMatrix)</code></caption>
+            <thead>
+              <tr>
+                <th scope="col">Step</th>
+                <th scope="col">Capability</th>
+                <th scope="col">Recorded</th>
+                <th scope="col">Replayed</th>
+                <th scope="col">Status</th>
+                <th scope="col">Policy Evaluation Reason</th>
+              </tr>
+            </thead>
+            <tbody id="replay-diff-tbody">
+              <tr>
+                <td colspan="6" class="empty-cell">Record steps with Step 1 or Step 2, edit any capability policy above, then click Replay Stored Trace Against Policy.</td>
+              </tr>
+            </tbody>
+          </table>
         </div>
       </div>
     </section>
@@ -301,9 +421,11 @@
           <dt><code>GET /</code></dt>
           <dd><code>Content-Security-Policy: ... frame-ancestors 'self' https://aifoc.us https://*.aifoc.us http://localhost:* http://127.0.0.1:*; frame-src 'self';</code></dd>
           <dt><code>GET /probe/restricted-policy</code></dt>
-          <dd><code>Permissions-Policy: camera=(), microphone=(), geolocation=(), usb=(), payment=()</code></dd>
+          <dd><code>Permissions-Policy: camera=(), microphone=(), geolocation=(), usb=(), payment=()</code> (plus optional <code>?policy=report-only|camera-only|custom</code>)</dd>
+          <dt><code>Probe CSP frame-ancestors</code></dt>
+          <dd><code>frame-ancestors 'self' https://aifoc.us https://*.aifoc.us http://localhost:* http://127.0.0.1:*</code> (required for nested embedding inside aifoc.us)</dd>
           <dt><code>Reporting-Endpoints</code></dt>
-          <dd><code>perm-endpoint="&lt;origin&gt;/api/report-noop"</code></dd>
+          <dd><code>default="&lt;origin&gt;/api/report-noop", perm-endpoint="&lt;origin&gt;/api/report-noop"</code></dd>
           <dt><code>POST /api/report-noop</code></dt>
           <dd>Accepts browser <code>application/reports+json</code> batches and responds <code>204 No Content</code>.</dd>
         </dl>
@@ -342,64 +464,83 @@
         </article>
       </div>
 
-      <figure class="diagram-figure">
-        <svg class="arch-svg" viewBox="0 0 960 225" width="960" height="225" role="img" aria-labelledby="arch-title arch-desc">
-          <title id="arch-title">Permission Replay Debugger Runtime Architecture</title>
-          <desc id="arch-desc">Flow from Tool Step to Permission Check and Permissions-Policy Frame, through ReportingObserver and Correlator, into the OPFS JSONL Replay Log, with side delivery to /api/report-noop.</desc>
-          <defs>
-            <marker id="arrow-accent" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-              <path d="M 0 1 L 10 5 L 0 9 z" fill="#1d4ed8"></path>
-            </marker>
-            <marker id="arrow-muted" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-              <path d="M 0 1 L 10 5 L 0 9 z" fill="#57534e"></path>
-            </marker>
-          </defs>
+      <figure class="diagram-card" aria-labelledby="arch-title">
+        <div class="arch-head">
+          <span class="arch-kicker">Architecture</span>
+          <span id="arch-title" class="arch-heading">Permission policy boundary, violation correlation &amp; OPFS replay pipeline</span>
+        </div>
 
-          <rect x="1" y="1" width="958" height="223" rx="8" fill="#faf8f4" stroke="#e4dfd3"></rect>
+        <div class="arch-origin-zone">
+          <div class="arch-zone-label">Inside Browser Tab · Host Policy -&gt; Iframe Delegation -&gt; Child Header -&gt; Replay</div>
+          <div class="arch-flow">
+            <section class="arch-node arch-node-client" aria-label="Tool call step">
+              <span class="arch-node-tag">1. Tool Step</span>
+              <h3 class="arch-node-title">Tool Script &amp; Pre-flight Scan</h3>
+              <code class="arch-code-pill">navigator.permissions.query()</code>
+              <ul class="arch-bullets">
+                <li>Assigns <code>step-01..04</code>, <code>toolName</code>, and <code>correlationId</code></li>
+                <li>Toggles <code>sandbox="allow-scripts"</code> and <code>allow</code> delegation</li>
+              </ul>
+            </section>
 
-          <!-- Step 1 -->
-          <rect x="22" y="34" width="186" height="104" rx="6" fill="#ffffff" stroke="#cfc8b8" stroke-width="1.5"></rect>
-          <text x="36" y="56" font-family="JetBrains Mono, monospace" font-size="11" fill="#1d4ed8" font-weight="600">1. TOOL CALL STEP</text>
-          <text x="36" y="78" font-family="Inter, sans-serif" font-size="13" fill="#161614" font-weight="600">Tool Script / Step ID</text>
-          <text x="36" y="98" font-family="JetBrains Mono, monospace" font-size="11" fill="#57534e">step-01..04 + toolName</text>
-          <text x="36" y="116" font-family="JetBrains Mono, monospace" font-size="11" fill="#57534e">origin + ts (ISO-8601)</text>
+            <div class="arch-connector" aria-hidden="true">
+              <span class="arch-edge-label">postMessage</span>
+              <svg class="arch-arrow" viewBox="0 0 24 24" width="20" height="20" fill="none">
+                <path d="M12 4v14m0 0-5-5m5 5 5-5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </div>
 
-          <line x1="208" y1="86" x2="244" y2="86" stroke="#1d4ed8" stroke-width="1.75" marker-end="url(#arrow-accent)"></line>
+            <section class="arch-node arch-node-broker" aria-label="Policy boundary iframe">
+              <span class="arch-node-tag">2. Policy Boundary</span>
+              <h3 class="arch-node-title">Probe Frame <code class="arch-inline-file">/probe/restricted-policy</code></h3>
+              <ol class="arch-steps">
+                <li>Host HTTP <code>Permissions-Policy</code> sets upper bound</li>
+                <li>Child header enforces <code>camera=(), microphone=(), geolocation=(), usb=()</code></li>
+                <li><code>ReportingObserver</code> captures violations via <code>.toJSON()</code></li>
+                <li>Forwards attempt + report events back to parent window</li>
+              </ol>
+            </section>
 
-          <!-- Step 2 -->
-          <rect x="248" y="24" width="228" height="124" rx="6" fill="#ffffff" stroke="#991b1b" stroke-width="1.5" stroke-dasharray="5 3"></rect>
-          <text x="262" y="46" font-family="JetBrains Mono, monospace" font-size="11" fill="#991b1b" font-weight="600">2. POLICY BOUNDARY</text>
-          <text x="262" y="68" font-family="Inter, sans-serif" font-size="13" fill="#161614" font-weight="600">Permission Check &amp; Frame</text>
-          <text x="262" y="88" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#57534e">navigator.permissions.query()</text>
-          <text x="262" y="106" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#57534e">&lt;iframe /probe/restricted-policy&gt;</text>
-          <text x="262" y="124" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#991b1b">camera=(), usb=(), geo=()</text>
+            <div class="arch-connector" aria-hidden="true">
+              <span class="arch-edge-label">Correlate</span>
+              <svg class="arch-arrow" viewBox="0 0 24 24" width="20" height="20" fill="none">
+                <path d="M12 4v14m0 0-5-5m5 5 5-5" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </div>
 
-          <line x1="476" y1="86" x2="512" y2="86" stroke="#1d4ed8" stroke-width="1.75" marker-end="url(#arrow-accent)"></line>
+            <div class="arch-outcomes" aria-label="Replay and persistence outputs">
+              <section class="arch-node arch-node-allow" aria-label="Trace correlator and replay">
+                <span class="arch-status arch-status-allow">3. Replay</span>
+                <h3 class="arch-node-title">Correlator &amp; Policy Replay</h3>
+                <code class="arch-code-pill arch-code-allow">replayRun(entries, editedMatrix)</code>
+                <div class="arch-chip-row">
+                  <span class="arch-chip">correlateViolationsToStep()</span>
+                  <span class="arch-chip">silent gap count</span>
+                </div>
+              </section>
 
-          <!-- Step 3 -->
-          <rect x="516" y="34" width="206" height="104" rx="6" fill="#ffffff" stroke="#cfc8b8" stroke-width="1.5"></rect>
-          <text x="530" y="56" font-family="JetBrains Mono, monospace" font-size="11" fill="#1d4ed8" font-weight="600">3. TRACE CORRELATOR</text>
-          <text x="530" y="78" font-family="Inter, sans-serif" font-size="13" fill="#161614" font-weight="600">ReportingObserver + Link</text>
-          <text x="530" y="98" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#57534e">report.toJSON() -&gt; postMessage</text>
-          <text x="530" y="116" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#57534e">correlateViolationsToStep()</text>
+              <section class="arch-node arch-node-deny" aria-label="OPFS JSONL replay log">
+                <span class="arch-status arch-status-deny">4. OPFS Log</span>
+                <h3 class="arch-node-title">Local JSONL Journal</h3>
+                <code class="arch-code-pill arch-code-deny">opfs://perm-journal.jsonl</code>
+                <p class="arch-note"><code>serializeJsonl()</code> and <code>parseJsonl()</code> round-trip with line-by-line disk diff.</p>
+              </section>
+            </div>
+          </div>
+        </div>
 
-          <line x1="722" y1="86" x2="758" y2="86" stroke="#1d4ed8" stroke-width="1.75" marker-end="url(#arrow-accent)"></line>
+        <section class="arch-worker-bar" aria-label="Cloudflare Edge Worker reporting path">
+          <div class="arch-worker-head">
+            <h3 class="arch-worker-title">Cloudflare Edge Worker <code class="arch-inline-file">src/worker.ts</code></h3>
+            <span class="arch-worker-badge">HTTP Headers &amp; Reporting Sink</span>
+          </div>
+          <p class="arch-worker-desc">
+            Emits matching <code>frame-ancestors</code> CSP on <code>/</code> and <code>/probe/restricted-policy</code>, configurable <code>Permissions-Policy</code> / <code>Permissions-Policy-Report-Only</code> headers, and <code>Reporting-Endpoints: default="&lt;origin&gt;/api/report-noop"</code> (204 No Content).
+          </p>
+        </section>
 
-          <!-- Step 4 -->
-          <rect x="762" y="34" width="176" height="104" rx="6" fill="#18181b" stroke="#18181b" stroke-width="1.5"></rect>
-          <text x="776" y="56" font-family="JetBrains Mono, monospace" font-size="11" fill="#93c5fd" font-weight="600">4. OPFS REPLAY LOG</text>
-          <text x="776" y="78" font-family="Inter, sans-serif" font-size="13" fill="#f4f4f5" font-weight="600">perm-journal.jsonl</text>
-          <text x="776" y="98" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#d4d4d8">serializeJsonl(entries)</text>
-          <text x="776" y="116" font-family="JetBrains Mono, monospace" font-size="10.5" fill="#86efac">parseJsonl() + disk diff</text>
-
-          <!-- Reporting-Endpoints return path -->
-          <path d="M 362 148 L 362 184 L 512 184" fill="none" stroke="#57534e" stroke-width="1.25" stroke-dasharray="4 3" marker-end="url(#arrow-muted)"></path>
-          <rect x="516" y="164" width="422" height="40" rx="5" fill="#ffffff" stroke="#e4dfd3"></rect>
-          <text x="530" y="188" font-family="JetBrains Mono, monospace" font-size="11" fill="#57534e">Reporting-Endpoints: perm-endpoint -&gt; POST /api/report-noop (204 No Content)</text>
-        </svg>
         <figcaption>
-          Figure 1: Synchronous permission state probing, HTTP <code>Permissions-Policy</code> header enforcement inside
-          the child iframe, <code>ReportingObserver</code> event serialization, and OPFS JSONL persistence.
+          Figure 1: Permission state probing, HTTP <code>Permissions-Policy</code> header enforcement inside the child iframe, <code>ReportingObserver</code> serialization, policy matrix replay via <code>replayRun()</code>, and OPFS JSONL persistence.
         </figcaption>
       </figure>
     </section>
@@ -456,7 +597,7 @@ await writable.close();</code></pre>
         </div>
       </div>
 
-      <details class="blueprint-details blueprint-setup" open>
+      <details class="blueprint-details blueprint-setup">
         <summary>Complete Page Setup: HTML Markup, Journal Schema &amp; Cross-Frame Wiring</summary>
         <p class="blueprint-setup-note">End-to-end wiring from the restricted probe <code>&lt;iframe&gt;</code> in <code>public/index.html</code>, the <code>PERMISSION_PROBES</code> matrix and OPFS JSONL record schema in <code>public/lib/perm-journal.js</code>, <code>ReportingObserver</code> forwarding in <code>public/probe-client.js</code> &amp; <code>public/app.js</code>, and <code>Permissions-Policy</code> + <code>Reporting-Endpoints</code> headers in <code>src/worker.ts</code>.</p>
         <pre class="code-view blueprint-code" tabindex="0"><code data-lang="js">&lt;!-- 1. Page HTML Setup (public/index.html) --&gt;

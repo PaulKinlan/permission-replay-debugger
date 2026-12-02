@@ -3,8 +3,11 @@ import assert from "node:assert/strict";
 import {
   PERMISSION_PROBES,
   PERMISSION_PROBE_NAMES,
+  DEFAULT_POLICY_MATRIX,
+  buildPermissionsPolicyHeader,
   createJournalEntry,
   correlateViolationsToStep,
+  replayRun,
   serializeJsonl,
   parseJsonl,
   summarizePolicyPosture,
@@ -368,4 +371,86 @@ test("summarizePolicyPosture tracks silent policy denials lacking ReportingObser
   assert.equal(summary.journalStats.blockedSteps, 2);
   assert.equal(summary.journalStats.correlatedViolations, 1);
   assert.equal(summary.journalStats.silentPolicyBlocks, 1);
+});
+
+test("replayRun genuinely re-evaluates stored traces against edited permission matrices, sandbox mode, and host delegation", () => {
+  const origin = "https://debugger.example";
+  const entries = [
+    createJournalEntry({
+      step: "tool-01",
+      toolName: "media.capture_video_frame",
+      origin,
+      permissionName: "camera",
+      state: "policy-blocked",
+      source: "permissions-policy-iframe",
+    }),
+    createJournalEntry({
+      step: "tool-02",
+      toolName: "context.read_geolocation",
+      origin,
+      permissionName: "geolocation",
+      state: "policy-blocked",
+      source: "permissions-policy-iframe",
+    }),
+    createJournalEntry({
+      step: "tool-03",
+      toolName: "hardware.enumerate_usb_device",
+      origin,
+      permissionName: "usb",
+      state: "policy-blocked",
+      source: "permissions-policy-iframe",
+    }),
+  ];
+
+  // Relax camera to self and geolocation to report-only while keeping usb denied
+  const relaxed = replayRun(
+    entries,
+    { ...DEFAULT_POLICY_MATRIX, camera: "self", geolocation: "report-only", usb: "deny" },
+    {
+      iframeAllow: { camera: true, geolocation: true, usb: true },
+      sandboxed: false,
+      browserStates: { camera: "granted", geolocation: "prompt" },
+    },
+  );
+
+  assert.equal(relaxed.summary.totalEvaluated, 3);
+  assert.equal(relaxed.summary.changedCount, 2);
+  assert.equal(relaxed.summary.flippedToAllowed, 2);
+  assert.equal(relaxed.summary.reportOnlyObserved, 1);
+  assert.equal(relaxed.replayedEntries[0].replayState, "granted");
+  assert.equal(relaxed.replayedEntries[1].replayState, "prompt");
+  assert.equal(relaxed.replayedEntries[1].reportOnlyViolation, true);
+  assert.equal(relaxed.replayedEntries[2].replayState, "policy-blocked");
+
+  // Same matrix with sandbox="allow-scripts" (opaque origin) cannot match (self)
+  const sandboxed = replayRun(
+    entries,
+    { ...DEFAULT_POLICY_MATRIX, camera: "self" },
+    {
+      iframeAllow: { camera: true, geolocation: true, usb: true },
+      sandboxed: true,
+      browserStates: { camera: "granted" },
+    },
+  );
+  assert.equal(sandboxed.replayedEntries[0].replayState, "denied");
+  assert.match(sandboxed.replayedEntries[0].replayReason, /opaque sandbox origin/i);
+
+  // Host policy deny overrides permissive child matrix & iframe allow
+  const hostDenied = replayRun(
+    entries,
+    { ...DEFAULT_POLICY_MATRIX, camera: "self" },
+    {
+      hostPolicy: { camera: "deny" },
+      iframeAllow: { camera: true },
+      sandboxed: false,
+      browserStates: { camera: "granted" },
+    },
+  );
+  assert.equal(hostDenied.replayedEntries[0].replayState, "policy-blocked");
+  assert.match(hostDenied.replayedEntries[0].replayReason, /Host document Permissions-Policy denies/i);
+
+  const built = buildPermissionsPolicyHeader({ ...DEFAULT_POLICY_MATRIX, camera: "self", usb: "report-only" });
+  assert.match(built.enforced, /camera=\(self\)/);
+  assert.match(built.enforced, /usb=\(self\)/);
+  assert.equal(built.reportOnly, "usb=()");
 });

@@ -153,3 +153,60 @@ export function summarizePolicyPosture(
     | Record<string, string | { state?: string }>,
   journalEntries?: Array<JournalEntry & { violations?: CorrelatedViolation[]; policyEnforced?: boolean }>,
 ): PolicyPostureSummary;
+
+export type PolicyRule = "deny" | "self" | "report-only";
+
+export interface ReplayDiffItem {
+  step: string | number;
+  toolName: string;
+  permissionName: string;
+  originalState: string;
+  replayState: string;
+  reportOnlyViolation: boolean;
+  reason: string;
+}
+
+export interface ReplayedJournalEntry extends JournalEntry {
+  originalState?: string;
+  replayState: string;
+  replayReason: string;
+  reportOnlyViolation?: boolean;
+  changed: boolean;
+}
+
+export interface ReplayRunResult {
+  policyMatrix: Record<string, PolicyRule>;
+  headers: {
+    enforced: string;
+    reportOnly: string | null;
+  };
+  sandboxed: boolean;
+  replayedEntries: ReplayedJournalEntry[];
+  diffs: ReplayDiffItem[];
+  summary: {
+    totalEvaluated: number;
+    changedCount: number;
+    flippedToBlocked: number;
+    flippedToAllowed: number;
+    reportOnlyObserved: number;
+  };
+}
+
+export declare const POLICY_REPLAY_CAPABILITIES: readonly string[];
+export declare const DEFAULT_POLICY_MATRIX: Readonly<Record<string, PolicyRule>>;
+
+export function buildPermissionsPolicyHeader(policyMatrix?: Record<string, string>): {
+  enforced: string;
+  reportOnly: string | null;
+};
+
+export function replayRun(
+  recordedEntries?: Array<Record<string, unknown>>,
+  policyMatrix?: Record<string, string>,
+  options?: {
+    hostPolicy?: Record<string, string>;
+    iframeAllow?: Record<string, boolean>;
+    sandboxed?: boolean;
+    browserStates?: Record<string, string> | PermissionStateInput[];
+  },
+): ReplayRunResult;

@@ -74,7 +74,7 @@ test("Static assets (/styles.css, /app.js, /probe-client.js, /lib/*.js) return C
   }
 });
 
-test("GET /probe/restricted-policy serves strict Permissions-Policy, Reporting-Endpoints, and no X-Frame-Options", async () => {
+test("GET /probe/restricted-policy serves strict Permissions-Policy, nested aifoc.us frame-ancestors CSP, Reporting-Endpoints default, and no X-Frame-Options", async () => {
   const origin = "https://permission-replay-debugger.kinlan-test.workers.dev";
   const res = await worker.fetch(
     new Request(`${origin}/probe/restricted-policy`),
@@ -82,19 +82,61 @@ test("GET /probe/restricted-policy serves strict Permissions-Policy, Reporting-E
   );
   assert.equal(res.status, 200);
   assert.equal(res.headers.get("x-frame-options"), null);
+  const csp = res.headers.get("content-security-policy") || "";
+  assert.match(
+    csp,
+    /frame-ancestors 'self' https:\/\/aifoc\.us https:\/\/\*\.aifoc\.us http:\/\/localhost:\* http:\/\/127\.0\.0\.1:\*/,
+  );
   assert.equal(
     res.headers.get("permissions-policy"),
     "camera=(), microphone=(), geolocation=(), usb=(), payment=()",
   );
   assert.equal(
     res.headers.get("reporting-endpoints"),
-    `perm-endpoint="${origin}/api/report-noop"`,
+    `default="${origin}/api/report-noop", perm-endpoint="${origin}/api/report-noop"`,
   );
   const html = await res.text();
   assert.match(html, /\/probe-client\.js/);
   assert.equal(html.includes("innerHTML"), false);
   assert.equal(/<script(?![^>]*\bsrc=)[^>]*>/i.test(html), false);
   assert.equal(/\son[a-z]+\s*=/i.test(html), false);
+});
+
+test("GET /probe/restricted-policy supports policy=report-only and policy=custom headers", async () => {
+  const origin = "https://permission-replay-debugger.kinlan-test.workers.dev";
+  const roRes = await worker.fetch(
+    new Request(`${origin}/probe/restricted-policy?policy=report-only`),
+    mockEnv,
+  );
+  assert.equal(roRes.status, 200);
+  assert.equal(
+    roRes.headers.get("permissions-policy-report-only"),
+    "camera=(), microphone=(), geolocation=(), usb=(), payment=()",
+  );
+
+  const customRes = await worker.fetch(
+    new Request(`${origin}/probe/restricted-policy?policy=custom&allow=camera&reportOnly=usb`),
+    mockEnv,
+  );
+  assert.equal(customRes.status, 200);
+  assert.match(customRes.headers.get("permissions-policy") || "", /camera=\(self\)/);
+  assert.match(customRes.headers.get("permissions-policy") || "", /microphone=\(\)/);
+  assert.equal(customRes.headers.get("permissions-policy-report-only"), "usb=()");
+});
+
+test("wrangler.jsonc run_worker_first covers static assets and index.html uses responsive @container diagram without SVG text", async () => {
+  const wranglerText = await fs.readFile(path.resolve(process.cwd(), "wrangler.jsonc"), "utf8");
+  const config = JSON.parse(wranglerText);
+  const routes = config.assets?.run_worker_first || [];
+  for (const expected of ["/", "/index.html", "/styles.css", "/app.js", "/probe-client.js", "/lib/*", "/probe/*", "/api/*"]) {
+    assert.ok(routes.includes(expected), `Expected run_worker_first to include ${expected}`);
+  }
+
+  const indexHtml = await fs.readFile(path.resolve(process.cwd(), "public/index.html"), "utf8");
+  assert.match(indexHtml, /class="diagram-card"/);
+  assert.equal(/<svg[\s\S]*?<text\b/i.test(indexHtml), false, "index.html must not embed <text> inside <svg>");
+  assert.equal(/\.innerHTML\s*=/.test(indexHtml), false);
+  assert.equal(/\son[a-z]+\s*=/i.test(indexHtml), false);
 });
 
 test("POST /api/report-noop returns 204 No Content and rejects GET with 405", async () => {
